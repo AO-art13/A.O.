@@ -1,0 +1,327 @@
+// ─────────────────────────────────────────────────────────────
+//  Profile, Einstellungen, Folgen, Blockieren, Benachrichtigungen,
+//  Datenexport und Konto loeschen
+// ─────────────────────────────────────────────────────────────
+import { now, newId, fail, str, rateLimit, intParam } from './core.js';
+import { userCard, privateUser, mergeSettings, sanitizeSettings, isOnline, USERNAME_RE, searchRegex } from './model.js';
+
+// ── Benachrichtigungen ──
+export async function notify(db, recipientId, type, actor, data = {}) {
+  if (!recipientId || (actor && recipientId === actor._id)) return;
+  const recipient = await db.collection('users').findOne({ _id: recipientId }, { projection: { settings: 1, blockedIds: 1 } });
+  if (!recipient) return;
+  if (actor && (recipient.blockedIds || []).includes(actor._id)) return;
+  const s = mergeSettings(recipient.settings).notifications;
+  const allowed = { follow: s.followers, comment: s.comments, like: s.likes }[type];
+  if (allowed === false) return;
+  await db.collection('notifications').insertOne({
+    _id: newId(), userId: recipientId, type, actorId: actor ? actor._id : null, data, read: false, createdAt: now()
+  });
+}
+
+export async function loadUsersMap(db, ids) {
+  const unique = [...new Set(ids.filter(Boolean))];
+  if (!unique.length) return new Map();
+  const list = await db.collection('users').find({ _id: { $in: unique } }).toArray();
+  return new Map(list.map((u) => [u._id, u]));
+}
+
+async function findUserByIdOrName(db, key) {
+  const users = db.collection('users');
+  return (await users.findOne({ _id: key })) || (await users.findOne({ usernameLower: String(key).toLowerCase().replace(/^@/, '') }));
+}
+
+export async function isFollowing(db, followerId, followingId) {
+  if (!followerId || !followingId) return false;
+  return !!(await db.collection('follows').findOne({ _id: followerId + ':' + followingId }));
+}
+
+// Darf der Betrachter die Inhalte dieses Profils sehen?
+export async function canViewProfile(db, viewer, owner) {
+  if (viewer && viewer._id === owner._id) return true;
+  if (viewer && (owner.blockedIds || []).includes(viewer._id)) return false;
+  const vis = mergeSettings(owner.settings).privacy.profileVisibility;
+  if (vis === 'public') return true;
+  if (vis === 'followers') return !!viewer && isFollowing(db, viewer._id, owner._id);
+  return false;
+}
+
+async function profileStats(db, userId, includePrivate) {
+  const query = { authorId: userId };
+  if (!includePrivate) query.visibility = 'public';
+  const list = await db.collection('videos').find(query, { projection: { kind: 1, views: 1, adViews: 1, likes: 1 } }).toArray();
+  const stats = { videos: 0, nasheeds: 0, views: 0, adViews: 0, likes: 0 };
+  list.forEach((v) => {
+    if (v.kind === 'nasheed') stats.nasheeds++; else stats.videos++;
+    stats.views += v.views || 0;
+    stats.adViews += v.adViews || 0;
+    stats.likes += v.likes || 0;
+  });
+  return stats;
+}
+
+export function registerUserRoutes(r) {
+  // Oeffentliches Profil (per ID oder @Benutzername)
+  r.get('/api/users/:key', async (ctx) => {
+    const { db, user: viewer, params } = ctx;
+    if (params.key === 'me') fail(400, 'Bitte /api/auth/me verwenden.');
+    const owner = await findUserByIdOrName(db, params.key);
+    if (!owner) fail(404, 'Dieses Profil existiert nicht.');
+    const isSelf = !!viewer && viewer._id === owner._id;
+    const blockedByOwner = !!viewer && (owner.blockedIds || []).includes(viewer._id);
+    const canView = await canViewProfile(db, viewer, owner);
+    const settings = mergeSettings(owner.settings);
+    return {
+      profile: {
+        ...userCard(owner),
+        bio: owner.bio || '',
+        website: owner.website || '',
+        location: owner.location || '',
+        bannerUrl: owner.bannerUrl || '',
+        createdAt: owner.createdAt,
+        online: isOnline(owner),
+        lastSeenAt: settings.privacy.showOnline ? owner.lastSeenAt : null,
+        followersCount: owner.followersCount || 0,
+        followingCount: owner.followingCount || 0,
+        visibility: settings.privacy.profileVisibility,
+        showLikes: settings.privacy.showLikes,
+        stats: canView ? await profileStats(db, owner._id, isSelf) : null
+      },
+      relation: {
+        isSelf,
+        canView,
+        following: viewer ? await isFollowing(db, viewer._id, owner._id) : false,
+        followsYou: viewer ? await isFollowing(db, owner._id, viewer._id) : false,
+        blocked: !!viewer && (viewer.blockedIds || []).includes(owner._id),
+        blockedByOwner
+      }
+    };
+  });
+
+  // Eigenes Profil bearbeiten
+  r.patch('/api/users/me', async (ctx) => {
+    const { db, body, user, storage } = ctx;
+    const set = {};
+    if (body.name !== undefined) set.name = str(body.name, { max: 60, min: 1, field: 'Name' });
+    if (body.username !== undefined) {
+      const u = str(body.username, { max: 24, min: 3, field: 'Benutzername' }).replace(/^@/, '');
+      if (!USERNAME_RE.test(u)) fail(400, 'Benutzername: 3–24 Zeichen, nur Buchstaben, Zahlen, Punkt und Unterstrich.');
+      const taken = await db.collection('users').findOne({ usernameLower: u.toLowerCase(), _id: { $ne: user._id } });
+      if (taken) fail(409, 'Dieser Benutzername ist bereits vergeben.');
+      set.username = u;
+      set.usernameLower = u.toLowerCase();
+    }
+    if (body.bio !== undefined) set.bio = str(body.bio, { max: 500, field: 'Bio' });
+    if (body.website !== undefined) {
+      const w = str(body.website, { max: 200, field: 'Webseite' });
+      if (w && !/^https?:\/\/[^\s]+\.[^\s]+$/i.test(w)) fail(400, 'Webseite muss mit http:// oder https:// beginnen.');
+      set.website = w;
+    }
+    if (body.location !== undefined) set.location = str(body.location, { max: 80, field: 'Ort' });
+    if (body.gender !== undefined) set.gender = ['male', 'female'].includes(body.gender) ? body.gender : null;
+    for (const field of ['avatar', 'banner']) {
+      const media = body[field];
+      if (media === null) { set[field + 'Url'] = ''; set[field + 'PublicId'] = null; }
+      else if (media) {
+        storage.assertOwnMedia(media);
+        set[field + 'Url'] = media.url;
+        set[field + 'PublicId'] = media.publicId;
+        if (user[field + 'PublicId'] && user[field + 'PublicId'] !== media.publicId) storage.destroy(user[field + 'PublicId'], 'image');
+      }
+    }
+    if (Object.keys(set).length) await db.collection('users').updateOne({ _id: user._id }, { $set: set });
+    const fresh = await db.collection('users').findOne({ _id: user._id });
+    return { user: privateUser(fresh) };
+  }, { auth: true });
+
+  r.put('/api/users/me/settings', async (ctx) => {
+    const settings = sanitizeSettings(ctx.body.settings || {}, mergeSettings(ctx.user.settings));
+    await ctx.db.collection('users').updateOne({ _id: ctx.user._id }, { $set: { settings } });
+    return { settings };
+  }, { auth: true });
+
+  // Nutzersuche (fuer Suche und "Neuer Chat")
+  r.get('/api/search/users', async (ctx) => {
+    const q = String(ctx.query.q || '').trim().slice(0, 60);
+    if (!q) return { users: [] };
+    const list = await ctx.db.collection('users').find({
+      $or: [{ name: searchRegex(q) }, { username: searchRegex(q) }]
+    }).limit(30).toArray();
+    const viewerId = ctx.user ? ctx.user._id : null;
+    return {
+      users: list
+        .filter((u) => u._id === viewerId || mergeSettings(u.settings).privacy.showInSearch)
+        .filter((u) => !viewerId || !(u.blockedIds || []).includes(viewerId))
+        .slice(0, 20)
+        .map((u) => ({ ...userCard(u), online: isOnline(u), followersCount: u.followersCount || 0 }))
+    };
+  });
+
+  // Folgen / Entfolgen
+  r.post('/api/users/:id/follow', async (ctx) => {
+    const { db, user, params } = ctx;
+    rateLimit('follow:' + user._id, 60, 60000);
+    if (params.id === user._id) fail(400, 'Du kannst dir nicht selbst folgen.');
+    const target = await db.collection('users').findOne({ _id: params.id });
+    if (!target) fail(404, 'Nutzer nicht gefunden.');
+    if ((target.blockedIds || []).includes(user._id) || (user.blockedIds || []).includes(target._id)) fail(403, 'Folgen ist nicht moeglich.');
+    const key = user._id + ':' + target._id;
+    if (!(await db.collection('follows').findOne({ _id: key }))) {
+      await db.collection('follows').insertOne({ _id: key, followerId: user._id, followingId: target._id, createdAt: now() });
+      await db.collection('users').updateOne({ _id: target._id }, { $inc: { followersCount: 1 } });
+      await db.collection('users').updateOne({ _id: user._id }, { $inc: { followingCount: 1 } });
+      await notify(db, target._id, 'follow', user);
+    }
+    const fresh = await db.collection('users').findOne({ _id: target._id }, { projection: { followersCount: 1 } });
+    return { following: true, followersCount: fresh.followersCount || 0 };
+  }, { auth: true });
+
+  r.delete('/api/users/:id/follow', async (ctx) => {
+    const { db, user, params } = ctx;
+    const res = await db.collection('follows').deleteOne({ _id: user._id + ':' + params.id });
+    if (res.deletedCount) {
+      await db.collection('users').updateOne({ _id: params.id }, { $inc: { followersCount: -1 } });
+      await db.collection('users').updateOne({ _id: user._id }, { $inc: { followingCount: -1 } });
+    }
+    const fresh = await db.collection('users').findOne({ _id: params.id }, { projection: { followersCount: 1 } });
+    return { following: false, followersCount: fresh ? Math.max(0, fresh.followersCount || 0) : 0 };
+  }, { auth: true });
+
+  r.get('/api/users/:id/followers', async (ctx) => listFollows(ctx, 'followers'));
+  r.get('/api/users/:id/following', async (ctx) => listFollows(ctx, 'following'));
+
+  // Blockieren
+  r.post('/api/users/:id/block', async (ctx) => {
+    const { db, user, params } = ctx;
+    if (params.id === user._id) fail(400, 'Du kannst dich nicht selbst blockieren.');
+    const target = await db.collection('users').findOne({ _id: params.id }, { projection: { _id: 1 } });
+    if (!target) fail(404, 'Nutzer nicht gefunden.');
+    await db.collection('users').updateOne({ _id: user._id }, { $addToSet: { blockedIds: params.id } });
+    await db.collection('blocks').updateOne({ _id: user._id + ':' + params.id },
+      { $set: { blockerId: user._id, blockedId: params.id, createdAt: now() } }, { upsert: true });
+    // Gegenseitiges Folgen aufheben
+    for (const [a, b] of [[user._id, params.id], [params.id, user._id]]) {
+      const del = await db.collection('follows').deleteOne({ _id: a + ':' + b });
+      if (del.deletedCount) {
+        await db.collection('users').updateOne({ _id: b }, { $inc: { followersCount: -1 } });
+        await db.collection('users').updateOne({ _id: a }, { $inc: { followingCount: -1 } });
+      }
+    }
+    return { blocked: true };
+  }, { auth: true });
+
+  r.delete('/api/users/:id/block', async (ctx) => {
+    await ctx.db.collection('users').updateOne({ _id: ctx.user._id }, { $pull: { blockedIds: ctx.params.id } });
+    await ctx.db.collection('blocks').deleteOne({ _id: ctx.user._id + ':' + ctx.params.id });
+    return { blocked: false };
+  }, { auth: true });
+
+  r.get('/api/me/blocked', async (ctx) => {
+    const rows = await ctx.db.collection('blocks').find({ blockerId: ctx.user._id }).sort({ createdAt: -1 }).toArray();
+    const map = await loadUsersMap(ctx.db, rows.map((b) => b.blockedId));
+    return { users: rows.map((b) => ({ ...userCard(map.get(b.blockedId)), id: b.blockedId, blockedAt: b.createdAt })) };
+  }, { auth: true });
+
+  // Benachrichtigungen
+  r.get('/api/notifications', async (ctx) => {
+    const { db, user } = ctx;
+    const list = await db.collection('notifications').find({ userId: user._id }).sort({ createdAt: -1 }).limit(50).toArray();
+    const actors = await loadUsersMap(db, list.map((n) => n.actorId));
+    const unread = await db.collection('notifications').countDocuments({ userId: user._id, read: false });
+    return {
+      unread,
+      notifications: list.map((n) => ({ id: n._id, type: n.type, read: n.read, createdAt: n.createdAt, data: n.data, actor: n.actorId ? userCard(actors.get(n.actorId)) : null }))
+    };
+  }, { auth: true });
+
+  r.post('/api/notifications/read', async (ctx) => {
+    await ctx.db.collection('notifications').updateMany({ userId: ctx.user._id, read: false }, { $set: { read: true } });
+    return { ok: true };
+  }, { auth: true });
+
+  // Wiedergabeverlauf
+  r.get('/api/me/history', async (ctx) => {
+    const { db, user } = ctx;
+    const rows = await db.collection('views').find({ userId: user._id }).sort({ lastAt: -1 }).limit(60).toArray();
+    return { videoIds: rows.map((r2) => r2.videoId), entries: rows.map((r2) => ({ videoId: r2.videoId, lastAt: r2.lastAt })) };
+  }, { auth: true });
+
+  r.delete('/api/me/history', async (ctx) => {
+    await ctx.db.collection('views').updateMany({ userId: ctx.user._id }, { $set: { userId: null } });
+    return { ok: true };
+  }, { auth: true });
+
+  // Datenexport (DSGVO-Auskunft)
+  r.get('/api/me/export', async (ctx) => {
+    const { db, user } = ctx;
+    rateLimit('export:' + user._id, 5, 600000);
+    const [videos, comments, follows, followers, memberships, messages] = await Promise.all([
+      db.collection('videos').find({ authorId: user._id }).toArray(),
+      db.collection('comments').find({ userId: user._id }).toArray(),
+      db.collection('follows').find({ followerId: user._id }).toArray(),
+      db.collection('follows').find({ followingId: user._id }).toArray(),
+      db.collection('memberships').find({ userId: user._id }).toArray(),
+      db.collection('messages').find({ senderId: user._id }).sort({ createdAt: 1 }).limit(5000).toArray()
+    ]);
+    return {
+      exportedAt: now(),
+      account: privateUser(user),
+      videos: videos.map((v) => ({ id: v._id, kind: v.kind, title: v.title, description: v.description, category: v.category, tags: v.tags, visibility: v.visibility, url: v.mediaUrl, views: v.views, adViews: v.adViews, createdAt: v.createdAt })),
+      comments: comments.map((c) => ({ videoId: c.videoId, text: c.text, createdAt: c.createdAt })),
+      following: follows.map((f) => f.followingId),
+      followers: followers.map((f) => f.followerId),
+      chats: memberships.map((m) => m.chatId),
+      messages: messages.filter((m) => !m.deletedForAll).map((m) => ({ chatId: m.chatId, text: m.text, createdAt: m.createdAt }))
+    };
+  }, { auth: true });
+
+  // Konto endgueltig loeschen
+  r.delete('/api/users/me', async (ctx) => {
+    const { db, user, body, storage } = ctx;
+    if (String(body.confirm || '').trim().toLowerCase() !== String(user.username).toLowerCase()) {
+      fail(400, 'Zur Bestaetigung bitte deinen Benutzernamen eingeben.');
+    }
+    const videos = await db.collection('videos').find({ authorId: user._id }).toArray();
+    for (const v of videos) {
+      await storage.destroy(v.mediaPublicId, v.resourceType);
+      if (v.thumbnailPublicId) await storage.destroy(v.thumbnailPublicId, 'image');
+    }
+    const videoIds = videos.map((v) => v._id);
+    if (user.avatarPublicId) await storage.destroy(user.avatarPublicId, 'image');
+    if (user.bannerPublicId) await storage.destroy(user.bannerPublicId, 'image');
+
+    const follows = await db.collection('follows').find({ $or: [{ followerId: user._id }, { followingId: user._id }] }).toArray();
+    for (const f of follows) {
+      if (f.followerId === user._id) await db.collection('users').updateOne({ _id: f.followingId }, { $inc: { followersCount: -1 } });
+      else await db.collection('users').updateOne({ _id: f.followerId }, { $inc: { followingCount: -1 } });
+    }
+    await Promise.all([
+      db.collection('videos').deleteMany({ authorId: user._id }),
+      db.collection('comments').deleteMany({ $or: [{ userId: user._id }, { videoId: { $in: videoIds } }] }),
+      db.collection('reactions').deleteMany({ $or: [{ userId: user._id }, { videoId: { $in: videoIds } }] }),
+      db.collection('views').deleteMany({ $or: [{ userId: user._id }, { videoId: { $in: videoIds } }] }),
+      db.collection('adviews').deleteMany({ videoId: { $in: videoIds } }),
+      db.collection('follows').deleteMany({ $or: [{ followerId: user._id }, { followingId: user._id }] }),
+      db.collection('blocks').deleteMany({ $or: [{ blockerId: user._id }, { blockedId: user._id }] }),
+      db.collection('memberships').deleteMany({ userId: user._id }),
+      db.collection('messages').updateMany({ senderId: user._id }, { $set: { deletedForAll: true, text: '' } }),
+      db.collection('notifications').deleteMany({ $or: [{ userId: user._id }, { actorId: user._id }] }),
+      db.collection('sessions').deleteMany({ userId: user._id }),
+      db.collection('chats').updateMany({ ownerId: user._id }, { $set: { ownerId: null } })
+    ]);
+    await db.collection('users').deleteOne({ _id: user._id });
+    return { ok: true };
+  }, { auth: true });
+}
+
+async function listFollows(ctx, which) {
+  const { db, params, user } = ctx;
+  const owner = await db.collection('users').findOne({ _id: params.id });
+  if (!owner) fail(404, 'Nutzer nicht gefunden.');
+  if (!(await canViewProfile(db, user, owner))) fail(403, 'Dieses Profil ist privat.');
+  const field = which === 'followers' ? 'followingId' : 'followerId';
+  const other = which === 'followers' ? 'followerId' : 'followingId';
+  const rows = await db.collection('follows').find({ [field]: owner._id }).sort({ createdAt: -1 }).limit(intParam(ctx.query.limit, { min: 1, max: 200, fallback: 100 })).toArray();
+  const map = await loadUsersMap(db, rows.map((f) => f[other]));
+  return { users: rows.map((f) => map.get(f[other])).filter(Boolean).map((u) => ({ ...userCard(u), online: isOnline(u) })) };
+}

@@ -1,0 +1,183 @@
+// ─────────────────────────────────────────────────────────────
+//  A.O. Backend – Einstiegspunkt
+//  Start:  node server.js
+//  Umgebungsvariablen (auf Render unter "Environment"):
+//    MONGO_URI        Verbindungs-URL zur MongoDB (Pflicht im Betrieb)
+//    CLOUDINARY_URL   cloudinary://KEY:SECRET@CLOUDNAME (fuer Uploads)
+//    PORT             wird von Render automatisch gesetzt
+//    STORAGE=local    nur fuer lokale Tests (Dateien auf der Festplatte)
+// ─────────────────────────────────────────────────────────────
+import http from 'http';
+import fs from 'fs';
+import path from 'path';
+import crypto from 'crypto';
+import { fileURLToPath } from 'url';
+import { Router, HttpError, sendJson, sendCorsPreflight, corsHeaders, readJson, verifyJwt, clientIp, now } from './core.js';
+import { MemoryDb } from './memdb.js';
+import { createStorage } from './storage.js';
+import { registerAuthRoutes } from './api-auth.js';
+import { registerUserRoutes } from './api-users.js';
+import { registerVideoRoutes } from './api-videos.js';
+import { registerChatRoutes, ensureSystemGroups } from './api-chats.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const env = process.env;
+const PORT = parseInt(env.PORT || '8080', 10);
+const MONGO_URI = env.MONGO_URI || env.MONGODB_URI || env.MONGO_URL || env.MONGO || env.DATABASE_URL || '';
+
+const config = {
+  googleClientId: env.GOOGLE_CLIENT_ID || '39886214336-k1vqu4of00726fb21qbubf73vke2siff.apps.googleusercontent.com',
+  publicBaseUrl: (env.PUBLIC_BASE_URL || env.RENDER_EXTERNAL_URL || `http://localhost:${PORT}`).replace(/\/$/, ''),
+  jwtSecret: null
+};
+
+async function connectDatabase() {
+  if (MONGO_URI) {
+    const { MongoClient } = await import('mongodb');
+    const client = new MongoClient(MONGO_URI, { serverSelectionTimeoutMS: 15000 });
+    await client.connect();
+    const db = client.db(env.MONGO_DB || 'ao');
+    console.log('MongoDB verbunden.');
+    return { db, kind: 'mongo' };
+  }
+  console.warn('WARNUNG: Keine MONGO_URI gesetzt – Daten liegen nur im Arbeitsspeicher und gehen beim Neustart verloren.');
+  return { db: new MemoryDb(), kind: 'memory' };
+}
+
+async function createIndexes(db) {
+  const idx = [
+    ['users', { usernameLower: 1 }], ['users', { emailLower: 1 }], ['users', { googleSub: 1 }],
+    ['sessions', { userId: 1 }],
+    ['videos', { visibility: 1, createdAt: -1 }], ['videos', { authorId: 1, createdAt: -1 }], ['videos', { kind: 1, views: -1 }],
+    ['comments', { videoId: 1, createdAt: -1 }], ['reactions', { userId: 1, value: 1 }], ['views', { userId: 1, lastAt: -1 }],
+    ['follows', { followerId: 1 }], ['follows', { followingId: 1 }], ['blocks', { blockerId: 1 }],
+    ['memberships', { userId: 1 }], ['memberships', { chatId: 1 }], ['chats', { dmKey: 1 }], ['chats', { type: 1, isPublic: 1 }],
+    ['messages', { chatId: 1, createdAt: -1 }], ['messages', { chatId: 1, updatedAt: 1 }],
+    ['notifications', { userId: 1, createdAt: -1 }]
+  ];
+  for (const [col, spec] of idx) {
+    try { await db.collection(col).createIndex(spec); } catch (e) { console.warn('Index', col, e.message); }
+  }
+}
+
+// Geheimer JWT-Schluessel wird einmalig erzeugt und in der Datenbank gespeichert
+async function loadJwtSecret(db) {
+  if (env.JWT_SECRET) return env.JWT_SECRET;
+  const meta = db.collection('meta');
+  const existing = await meta.findOne({ _id: 'jwt' });
+  if (existing) return existing.secret;
+  const secret = crypto.randomBytes(48).toString('hex');
+  await meta.updateOne({ _id: 'jwt' }, { $setOnInsert: { secret } }, { upsert: true });
+  return (await meta.findOne({ _id: 'jwt' })).secret;
+}
+
+async function main() {
+  const { db, kind: dbKind } = await connectDatabase();
+  if (dbKind === 'mongo') await createIndexes(db);
+  config.jwtSecret = await loadJwtSecret(db);
+  await ensureSystemGroups(db);
+
+  const storage = createStorage({
+    cloudinaryUrl: env.CLOUDINARY_URL,
+    localDir: env.STORAGE === 'local' ? path.join(__dirname, 'data', 'uploads') : null,
+    publicBaseUrl: config.publicBaseUrl
+  });
+  console.log('Datei-Speicher:', storage.provider);
+
+  const router = new Router();
+  router.get('/api/health', async () => ({ ok: true, db: dbKind, storage: storage.provider, time: now() }));
+  registerAuthRoutes(router);
+  registerUserRoutes(router);
+  registerVideoRoutes(router);
+  registerChatRoutes(router);
+
+  const lastSeenWrites = new Map();
+
+  async function authenticate(req) {
+    const header = String(req.headers.authorization || '');
+    if (!header.startsWith('Bearer ')) return {};
+    const payload = verifyJwt(header.slice(7), config.jwtSecret);
+    if (!payload) return {};
+    const session = await db.collection('sessions').findOne({ _id: payload.sid, userId: payload.sub });
+    if (!session) return {};
+    const user = await db.collection('users').findOne({ _id: payload.sub });
+    if (!user) return {};
+    // "Zuletzt online" hoechstens alle 45 Sekunden schreiben
+    const last = lastSeenWrites.get(session._id) || 0;
+    if (Date.now() - last > 45000) {
+      lastSeenWrites.set(session._id, Date.now());
+      const t = now();
+      db.collection('users').updateOne({ _id: user._id }, { $set: { lastSeenAt: t } }).catch(() => {});
+      db.collection('sessions').updateOne({ _id: session._id }, { $set: { lastSeenAt: t } }).catch(() => {});
+      user.lastSeenAt = t;
+    }
+    return { user, session };
+  }
+
+  function serveLocalMedia(req, res, name) {
+    const file = storage.localFilePath(name);
+    if (!file) { sendJson(res, 404, { message: 'Datei nicht gefunden.' }); return; }
+    const stat = fs.statSync(file);
+    const ext = path.extname(file).slice(1).toLowerCase();
+    const types = { mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', ogg: 'audio/ogg', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp' };
+    const type = types[ext] || 'application/octet-stream';
+    const range = /bytes=(\d*)-(\d*)/.exec(req.headers.range || '');
+    if (range) {
+      const start = range[1] ? parseInt(range[1], 10) : 0;
+      const end = range[2] ? Math.min(parseInt(range[2], 10), stat.size - 1) : stat.size - 1;
+      res.writeHead(206, { ...corsHeaders(), 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${start}-${end}/${stat.size}`, 'Content-Length': end - start + 1 });
+      fs.createReadStream(file, { start, end }).pipe(res);
+    } else {
+      res.writeHead(200, { ...corsHeaders(), 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Content-Length': stat.size, 'Cache-Control': 'public, max-age=86400' });
+      fs.createReadStream(file).pipe(res);
+    }
+  }
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      if (req.method === 'OPTIONS') { sendCorsPreflight(res); return; }
+      const url = new URL(req.url, 'http://localhost');
+      const pathname = url.pathname;
+
+      if (pathname === '/' || pathname === '') {
+        sendJson(res, 200, { name: 'A.O. API', ok: true, docs: '/api/health' });
+        return;
+      }
+      if (req.method === 'GET' && pathname.startsWith('/api/media/')) {
+        serveLocalMedia(req, res, pathname.slice('/api/media/'.length));
+        return;
+      }
+
+      const found = router.match(req.method, pathname);
+      if (!found) { sendJson(res, 404, { message: 'Nicht gefunden.' }); return; }
+      if (found.methodNotAllowed) { sendJson(res, 405, { message: 'Methode nicht erlaubt.' }); return; }
+
+      const { user, session } = await authenticate(req);
+      if (found.route.opts.auth && !user) { sendJson(res, 401, { message: 'Bitte melde dich an.', code: 'AUTH_REQUIRED' }); return; }
+
+      const ctx = {
+        req, res, db, storage, config, user: user || null, session: session || null,
+        params: found.params, query: Object.fromEntries(url.searchParams), ip: clientIp(req), body: {}
+      };
+      if (!found.route.opts.rawBody && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) ctx.body = await readJson(req);
+      const result = await found.route.handler(ctx);
+      if (!res.headersSent) sendJson(res, 200, result === undefined ? { ok: true } : result);
+    } catch (err) {
+      if (res.headersSent) { res.end(); return; }
+      if (err instanceof HttpError) {
+        sendJson(res, err.status, { message: err.message, ...(err.extra || {}) });
+      } else {
+        console.error('Serverfehler:', err);
+        sendJson(res, 500, { message: 'Interner Serverfehler. Bitte spaeter erneut versuchen.' });
+      }
+    }
+  });
+
+  server.listen(PORT, () => console.log(`A.O. API laeuft auf Port ${PORT}`));
+  return server;
+}
+
+main().catch((err) => {
+  console.error('Start fehlgeschlagen:', err);
+  process.exit(1);
+});

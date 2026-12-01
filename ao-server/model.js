@@ -1,0 +1,143 @@
+// ─────────────────────────────────────────────────────────────
+//  Datenmodell: Standard-Einstellungen, Ausgabeformate, Hilfen
+// ─────────────────────────────────────────────────────────────
+import { escapeRegex, oneOf, bool, intParam } from './core.js';
+
+export const CATEGORIES = ['Islam', 'Christentum', 'Judentum', 'Sport', 'Entertainment', 'Gaming', 'Kochen', 'Natur',
+  'Nasheed', 'Technik', 'Reisen', 'Tiere', 'Fitness', 'News', 'Kunst', 'Community', 'Sudan', 'Hilfsprojekte'];
+
+export const ONLINE_WINDOW_MS = 2 * 60 * 1000;
+
+export function defaultSettings() {
+  return {
+    privacy: {
+      profileVisibility: 'public',   // public | followers | private
+      messagePermission: 'everyone', // everyone | followers | none
+      showOnline: true,
+      readReceipts: true,
+      showInSearch: true,
+      showLikes: true,
+      saveHistory: true
+    },
+    notifications: {
+      browser: false,
+      sound: true,
+      followers: true,
+      comments: true,
+      likes: true,
+      messages: true,
+      groups: true
+    },
+    playback: {
+      autoplay: true,
+      volume: 80,
+      bgMusic: true,
+      bgMusicVolume: 40
+    },
+    appearance: {
+      mode: 'dark',      // dark | light | system
+      color: 'purple',   // purple | green | blue | red
+      textSize: 'normal',// small | normal | large | xlarge
+      reducedMotion: false,
+      highContrast: false,
+      compact: false
+    },
+    language: 'de'
+  };
+}
+
+// Uebernimmt nur bekannte Felder mit gueltigen Werten
+export function sanitizeSettings(input, current) {
+  const base = current || defaultSettings();
+  const s = JSON.parse(JSON.stringify(base));
+  const p = (input && input.privacy) || {};
+  const n = (input && input.notifications) || {};
+  const pb = (input && input.playback) || {};
+  const a = (input && input.appearance) || {};
+
+  s.privacy.profileVisibility = oneOf(p.profileVisibility, ['public', 'followers', 'private'], s.privacy.profileVisibility);
+  s.privacy.messagePermission = oneOf(p.messagePermission, ['everyone', 'followers', 'none'], s.privacy.messagePermission);
+  ['showOnline', 'readReceipts', 'showInSearch', 'showLikes', 'saveHistory'].forEach((k) => { s.privacy[k] = bool(p[k], s.privacy[k]); });
+
+  ['browser', 'sound', 'followers', 'comments', 'likes', 'messages', 'groups'].forEach((k) => { s.notifications[k] = bool(n[k], s.notifications[k]); });
+
+  s.playback.autoplay = bool(pb.autoplay, s.playback.autoplay);
+  if (pb.volume !== undefined) s.playback.volume = intParam(pb.volume, { min: 0, max: 100, fallback: s.playback.volume });
+  s.playback.bgMusic = bool(pb.bgMusic, s.playback.bgMusic);
+  if (pb.bgMusicVolume !== undefined) s.playback.bgMusicVolume = intParam(pb.bgMusicVolume, { min: 0, max: 100, fallback: s.playback.bgMusicVolume });
+
+  s.appearance.mode = oneOf(a.mode, ['dark', 'light', 'system'], s.appearance.mode);
+  s.appearance.color = oneOf(a.color, ['purple', 'green', 'blue', 'red'], s.appearance.color);
+  s.appearance.textSize = oneOf(a.textSize, ['small', 'normal', 'large', 'xlarge'], s.appearance.textSize);
+  ['reducedMotion', 'highContrast', 'compact'].forEach((k) => { s.appearance[k] = bool(a[k], s.appearance[k]); });
+
+  s.language = oneOf(input && input.language, ['de', 'en'], s.language);
+  return s;
+}
+
+export function mergeSettings(stored) {
+  return sanitizeSettings(stored || {}, defaultSettings());
+}
+
+export function isOnline(user) {
+  const s = mergeSettings(user.settings);
+  if (!s.privacy.showOnline) return false;
+  return !!user.lastSeenAt && Date.now() - Date.parse(user.lastSeenAt) < ONLINE_WINDOW_MS;
+}
+
+// Kurzform eines Nutzers fuer Listen, Kommentare, Chats
+export function userCard(user) {
+  if (!user) return { id: null, name: 'Geloeschter Nutzer', username: '', avatarUrl: '', deleted: true };
+  return {
+    id: user._id,
+    name: user.name,
+    username: user.username,
+    avatarUrl: user.avatarUrl || '',
+    verified: !!user.verified
+  };
+}
+
+// Eigene, vollstaendige Kontodaten (nur fuer den Nutzer selbst)
+export function privateUser(user) {
+  return {
+    ...userCard(user),
+    email: user.email || '',
+    bio: user.bio || '',
+    website: user.website || '',
+    location: user.location || '',
+    bannerUrl: user.bannerUrl || '',
+    gender: user.gender || null,
+    hasPassword: !!user.passwordHash,
+    googleLinked: !!user.googleSub,
+    createdAt: user.createdAt,
+    settings: mergeSettings(user.settings),
+    blockedIds: user.blockedIds || []
+  };
+}
+
+export function slugifyUsername(name) {
+  const base = String(name || 'nutzer')
+    .toLowerCase()
+    .replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss')
+    .normalize('NFKD').replace(/[̀-ͯ]/g, '')
+    .replace(/[^a-z0-9_.]+/g, '')
+    .slice(0, 18);
+  return base.length >= 3 ? base : (base + 'user').slice(0, 18);
+}
+
+export async function uniqueUsername(db, name) {
+  const base = slugifyUsername(name);
+  let candidate = base;
+  for (let i = 0; i < 50; i++) {
+    const taken = await db.collection('users').findOne({ usernameLower: candidate.toLowerCase() }, { projection: { _id: 1 } });
+    if (!taken) return candidate;
+    candidate = base + Math.floor(100 + Math.random() * 9900);
+  }
+  return base + Date.now().toString(36);
+}
+
+export const USERNAME_RE = /^[a-zA-Z0-9_.]{3,24}$/;
+
+export function searchRegex(q) {
+  return { $regex: escapeRegex(q), $options: 'i' };
+}
