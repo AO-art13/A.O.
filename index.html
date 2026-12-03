@@ -2,7 +2,7 @@
 <html lang="de">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <title>A.O. — Standard / Pro</title>
   <script src="https://accounts.google.com/gsi/client" async defer></script>
   <style>
@@ -1130,6 +1130,262 @@
   @media(max-width:1180px){.trend-row{--tw:127px;--th:63px;--tsw:150px}.trend-cat{width:75px}.trend-row.t3{--tw:167px;--th:75px;min-height:115px}.trend-row.t2{--tw:207px;--th:90px;min-height:140px}.trend-row.t1{--tw:247px;--th:107px;min-height:170px}}
   @media(max-width:880px){.trend-row{--tw:92px;--th:52px;--tsw:109px}.trend-row.t3{--tw:132px;--th:67px;min-height:104px}.trend-row.t2{--tw:161px;--th:78px;min-height:127px}.trend-row.t1{--tw:190px;--th:92px;min-height:150px}.trend-cat{display:none}}
   @media(max-width:700px){.trend-row{flex-wrap:wrap;gap:9px}.trend-strength{width:100%;order:5}.trend-views{display:none}.trend-row,.trend-row.t3,.trend-row.t2,.trend-row.t1{--tn:21px;--tt:14px}.trend-thumb{width:min(var(--tw),calc(100vw - 120px));height:63px}.trend-rank{width:35px}}
+
+  /* ══════════ COMPREHENSIVE MOBILE RESPONSIVE DESIGN ══════════ */
+  
+  /* Hide AI Assistant Buttons (ChatGPT, Copilot, etc.) */
+  [data-testid="chatgpt-floating-button"],
+  [aria-label="ChatGPT"],
+  [aria-label="Copilot"],
+  [aria-label="AI Assistant"],
+  [class*="ai-"],
+  [class*="copilot-"],
+  [class*="chatgpt-"],
+  #ai-assistant-button,
+  .ai-float-btn,
+  .copilot-float-btn,
+  .chatgpt-float-btn {
+    display: none !important;
+    visibility: hidden !important;
+    opacity: 0 !important;
+    pointer-events: none !important;
+  }
+
+  /* Mobile Optimizations */
+  @media(max-width:1024px){
+    /* Tablet optimizations */
+    .top{padding:0 16px}
+    .search{max-width:400px}
+    .yv{grid-column:span 6}
+    .yv.feature{grid-column:span 12}
+    .watch-container{grid-template-columns:1fr}
+    .inshot-body{grid-template-columns:1fr}
+    .chat-layout{grid-template-columns:240px minmax(0,1fr)}
+    .chat-details{display:none}
+    .settings-page{width:calc(100% - 32px)}
+  }
+
+  @media(max-width:768px){
+    /* Mobile landscape */
+    body{font-size:14px}
+    .top{height:56px;padding:0 12px}
+    .logo{font-size:22px;padding-right:32px}
+    .menu-btn{padding:10px 12px;font-size:18px}
+    .search-container{margin:0 12px}
+    .search{font-size:13px;padding:8px 16px}
+    .theme-btn{padding:7px 12px;font-size:11px}
+    .color-dots{padding:4px 6px}
+    .color-dot{width:18px;height:18px}
+    .music-btn{width:34px;height:34px}
+    .lang-select-small{padding:7px 10px;font-size:11px;min-width:56px}
+    .user-avatar{height:34px;padding:0 12px;font-size:12px}
+    
+    /* Sidebar collapse on mobile */
+    .standard .shell{--sidebar-width:0}
+    aside.left{display:none}
+    body.sidebar-open aside.left{display:block;position:fixed;top:56px;left:0;right:0;bottom:0;z-index:100;width:100%;border-right:none}
+    .mobile-close-btn{display:block !important}
+    
+    /* Mobile menu button */
+    .mobile-menu-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,0.5);z-index:99}
+    body.sidebar-open .mobile-menu-overlay{display:block}
+    
+    /* Main content */
+    .standard main{padding:16px}
+    h1{font-size:20px}
+    h2{font-size:18px}
+    h3{font-size:16px}
+    
+    /* Video grid */
+    .yv{grid-column:span 12}
+    .ygrid{gap:12px}
+    .thumb{height:180px}
+    .feature .thumb{height:260px}
+    .yv.feature{grid-column:span 12}
+    
+    /* Chips */
+    .chips{gap:4px}
+    .chip{padding:6px 12px;font-size:12px}
+    
+    /* Post box */
+    .post-box{padding:16px}
+    .composer{padding:20px;border-radius:16px}
+    .composer-title{font-size:18px}
+    
+    /* Settings page */
+    .settings-page{width:calc(100% - 20px);border-radius:20px}
+    .settings-header{padding:24px}
+    .settings-header h2{font-size:24px}
+    .settings-nav button{padding:14px 18px;font-size:14px}
+    .settings-content{padding:24px}
+    .settings-section h3{font-size:20px}
+    .form-row{grid-template-columns:1fr;gap:16px}
+    
+    /* Chat */
+    .chat-layout{grid-template-columns:1fr}
+    .chat-sidebar{display:none}
+    .chat-header{padding:0 12px;height:64px}
+    .chat-messages{padding:16px 12px}
+    .chat-compose{padding:10px 12px}
+    .message{max-width:90%}
+    
+    /* Watch overlay */
+    .watch-overlay{padding:12px}
+    .watch-container{padding-top:50px}
+    .player-box{border-radius:12px}
+    .video-controls{padding:12px 16px 10px}
+    .control-btn{width:38px;height:38px}
+    .progress-container{height:5px}
+    
+    /* Modal */
+    .login-card{border-radius:16px;max-width:calc(100% - 32px)}
+    .login-header{padding:20px}
+    .login-body{padding:18px 20px 20px}
+    
+    /* Donate page */
+    .donate-page{padding:20px 16px 40px}
+    .donate-hero{padding:20px;border-radius:16px}
+    .donate-hero h2{font-size:22px}
+    .donate-portraits{grid-template-columns:1fr;gap:20px}
+    .donate-card{min-height:auto}
+    
+    /* Music page */
+    .music-page{padding:16px 0 140px}
+    .music-hero{padding:20px;border-radius:16px;flex-direction:column;align-items:flex-start;gap:12px}
+    .music-hero h2{font-size:1.4rem}
+    .music-toolbar{flex-direction:column;align-items:stretch;gap:10px}
+    .music-search{width:100%}
+    .music-chips{overflow-x:auto;padding-bottom:4px}
+    .music-gridlist{grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:12px}
+    .music-card-body{padding:10px 12px 12px}
+    .music-card-body h3{font-size:.9rem}
+    
+    /* Now playing bar */
+    .now-playing-bar{height:auto;flex-direction:column;align-items:stretch;gap:8px;padding:10px 14px}
+    .np-left,.np-center,.np-right{flex:1 1 auto;max-width:none}
+    .np-right{justify-content:center}
+    .np-seek{display:none}
+    
+    /* Trending */
+    .trend-hero{padding:20px;border-radius:16px}
+    .trend-hero h2{font-size:24px}
+    .trend-flames{font-size:40px}
+    
+    /* Scroll to top button */
+    .scroll-to-top-btn{bottom:16px;right:16px;width:44px;height:44px;font-size:16px}
+    
+    /* Context menu */
+    .context-menu{min-width:180px}
+  }
+
+  @media(max-width:480px){
+    /* Small mobile */
+    body{font-size:13px}
+    .top{height:52px;padding:0 10px}
+    .logo{font-size:20px;padding-right:28px}
+    .menu-btn{padding:8px 10px;font-size:16px}
+    .search-container{margin:0 8px}
+    .search{font-size:12px;padding:7px 14px}
+    .theme-btn{padding:6px 10px;font-size:10px}
+    .color-dots{padding:3px 5px;gap:4px}
+    .color-dot{width:16px;height:16px}
+    .music-btn{width:32px;height:32px}
+    .lang-select-small{padding:6px 8px;font-size:10px;min-width:50px}
+    .user-avatar{height:32px;padding:0 10px;font-size:11px}
+    
+    .standard main{padding:12px}
+    h1{font-size:18px}
+    h2{font-size:16px}
+    
+    .ygrid{gap:10px}
+    .thumb{height:160px}
+    .feature .thumb{height:220px}
+    
+    .chip{padding:5px 10px;font-size:11px}
+    
+    .composer{padding:16px;border-radius:14px}
+    .composer-title{font-size:16px}
+    .composer textarea{font-size:13px;padding:12px 14px}
+    
+    .post-box{padding:14px}
+    .post-box textarea{font-size:13px;padding:12px}
+    
+    .settings-page{width:calc(100% - 16px);border-radius:16px}
+    .settings-header{padding:20px}
+    .settings-header h2{font-size:20px}
+    .settings-nav button{padding:12px 14px;font-size:13px}
+    .settings-content{padding:20px}
+    .settings-section h3{font-size:18px}
+    .settings-input{padding:12px 14px;font-size:14px}
+    
+    .login-card{border-radius:14px;max-width:calc(100% - 24px)}
+    .login-header{padding:16px}
+    .login-body{padding:16px 18px 18px}
+    
+    .donate-page{padding:16px 12px 32px}
+    .donate-hero{padding:16px;border-radius:14px}
+    .donate-hero h2{font-size:18px}
+    
+    .music-page{padding:12px 0 120px}
+    .music-hero{padding:16px;border-radius:14px}
+    .music-hero h2{font-size:1.2rem}
+    .music-gridlist{grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:10px}
+    .music-cover{font-size:2.8rem}
+    .music-card-body{padding:8px 10px 10px}
+    .music-card-body h3{font-size:.85rem}
+    
+    .watch-overlay{padding:8px}
+    .watch-container{padding-top:44px}
+    .video-controls{padding:10px 12px 8px}
+    .control-btn{width:34px;height:34px}
+    
+    .scroll-to-top-btn{bottom:12px;right:12px;width:40px;height:40px;font-size:14px}
+    
+    /* Hide less important elements on very small screens */
+    .music-vol-toggle{display:none}
+    .music-vol-win{display:none !important}
+  }
+
+  @media(max-width:360px){
+    /* Very small mobile */
+    .logo{font-size:18px}
+    .search{padding:6px 12px;font-size:11px}
+    .chip{padding:4px 8px;font-size:10px}
+    .settings-nav button{padding:10px 12px;font-size:12px}
+  }
+
+  /* Touch-friendly hover states for mobile */
+  @media(hover:none) and (pointer:coarse){
+    .menu-btn:hover,.chip:hover,.action-btn:hover,.yv:hover{
+      transform:none !important;
+      box-shadow:var(--card-shadow) !important;
+    }
+    .hover-glow:hover{
+      transform:none !important;
+    }
+  }
+
+  /* iPhone notch and safe area handling */
+  @supports(padding: max(0px)){
+    .top{padding-top:max(12px, env(safe-area-inset-top))}
+    .now-playing-bar{padding-bottom:max(10px, env(safe-area-inset-bottom))}
+    .scroll-to-top-btn{bottom:max(16px, env(safe-area-inset-bottom) + 16px)}
+  }
+
+  /* High DPI displays */
+  @media(-webkit-min-device-pixel-ratio:2),(min-resolution:192dpi){
+    .logo,.btn-icon{image-rendering:-webkit-optimize-contrast}
+  }
+
+  /* Landscape mobile orientation */
+  @media(max-height:500px) and (orientation:landscape){
+    .top{height:48px}
+    .standard main{padding:8px 16px}
+    .thumb{height:140px}
+    .feature .thumb{height:200px}
+    .chat-compose{padding:6px 12px}
+    .now-playing-bar{height:60px;padding:6px 12px}
+  }
   </style>
 </head>
 <body class="dark-mode" data-theme="purple">
@@ -1203,9 +1459,13 @@
   </div>
 </header>
 
+<!-- Mobile Menu Overlay -->
+<div class="mobile-menu-overlay" onclick="toggleSidebar()"></div>
+
 <div id="app" class="standard">
   <div class="shell">
     <aside class="left">
+      <button class="mobile-close-btn" onclick="toggleSidebar()" style="display:none; width:100%; padding:12px; margin-bottom:8px; background:var(--bg-hover); border:1px solid var(--border-color); border-radius:10px; font-weight:700; color:var(--text-main);">✕ Menü schließen</button>
       <button class="active hover-glow" onclick="showSection('home',this)"><span class="btn-icon">⌂</span><span class="btn-text" data-i18n="home">Startseite</span></button>
       <button class="hover-glow" onclick="showSection('trending',this)"><span class="btn-icon">🔥</span><span class="btn-text" data-i18n="trending">Trending</span></button>
       <button class="hover-glow" onclick="showSection('subs',this)"><span class="btn-icon">◉</span><span class="btn-text" data-i18n="subs">Abos</span></button>
@@ -3970,7 +4230,15 @@ document.getElementById("shareModal").addEventListener("click", (e) => {
   if (e.target.id === "shareModal") closeShareModal();
 });
 
-function toggleSidebar() { document.body.classList.toggle("sidebar-collapsed"); }
+function toggleSidebar() {
+  if (window.innerWidth <= 768) {
+    // Mobile: toggle sidebar-open class
+    document.body.classList.toggle("sidebar-open");
+  } else {
+    // Desktop: toggle sidebar-collapsed class
+    document.body.classList.toggle("sidebar-collapsed");
+  }
+}
 
 function updateChatLanguage() {
   if (document.getElementById('chatModal').classList.contains('open')) {
@@ -7535,6 +7803,17 @@ function unblockAccount(btn) {
     setNotice(dict.accountUnblocked);
   }
 }
+
+// Handle window resize for responsive sidebar
+window.addEventListener('resize', function() {
+  if (window.innerWidth > 768) {
+    // Switch to desktop: remove mobile sidebar-open class
+    document.body.classList.remove('sidebar-open');
+  } else {
+    // Switch to mobile: remove desktop sidebar-collapsed class
+    document.body.classList.remove('sidebar-collapsed');
+  }
+});
 
 // ERSTE RENDERINGAUFRUFE BEIM LADEN
 generateVideoComments();
