@@ -47,6 +47,7 @@ function stateOut(user, doc) {
     hasId: !!(doc && doc.idImage),
     hasFace: !!(doc && doc.faceImage),
     reason: doc && status === 'rejected' ? doc.reason || '' : '',
+    message: doc && (status === 'rejected' || status === 'approved' || status === 'blocked') ? doc.message || '' : '',
     isReviewer: isReviewer(user)
   };
 }
@@ -147,17 +148,22 @@ export function registerVerifyRoutes(r) {
     const decision = oneOf(body.decision, ['approve', 'reject', 'fraud'], null);
     if (!decision) fail(400, 'Bitte eine Entscheidung waehlen.');
     const reason = str(body.reason || '', { max: 300, field: 'Begruendung' });
-    if (decision !== 'approve' && !reason) fail(400, 'Bitte eine kurze Begruendung angeben.');
+    if (decision === 'fraud' && !reason) fail(400, 'Bitte eine kurze interne Begruendung angeben.');
     const d = await db.collection('verifications').findOne({ _id: params.userId });
     if (!d || d.status !== 'pending') fail(404, 'Dieser Antrag ist nicht mehr offen.');
+    const applicant = await db.collection('users').findOne({ _id: params.userId }, { projection: { name: 1 } });
+    const first = String((applicant && applicant.name) || '').split(' ')[0];
+    const message = decision === 'approve'
+      ? `Hallo ${first}, deine Verifizierung war erfolgreich. Du hast jetzt Zugang zum Frauenbereich. Willkommen bei A.O.!`
+      : `Hallo ${first}, leider konnten wir deine Verifizierung nicht bestaetigen.${decision === 'reject' && reason ? ' Grund: ' + reason + '.' : ''} Du kannst jederzeit einen neuen Antrag mit gut lesbaren Fotos stellen.`;
     const status = decision === 'approve' ? 'approved' : decision === 'reject' ? 'rejected' : 'blocked';
     // Bilder sofort loeschen – es bleibt nur das Ergebnis
-    await db.collection('verifications').updateOne({ _id: d._id }, { $set: { status, idImage: null, faceImage: null, reason, reviewerId: me._id, reviewedAt: now(), updatedAt: now() } });
+    await db.collection('verifications').updateOne({ _id: d._id }, { $set: { status, idImage: null, faceImage: null, reason, message, reviewerId: me._id, reviewedAt: now(), updatedAt: now() } });
     const set = decision === 'approve' ? { womenVerified: true, womenVerifiedAt: now() } : decision === 'fraud' ? { verifyBlocked: true, womenVerified: false } : {};
     if (Object.keys(set).length) await db.collection('users').updateOne({ _id: d.userId }, { $set: set });
     if (decision === 'fraud') await removeFromWomenChats(db, d.userId);
     await db.collection('verifylog').insertOne({ _id: newId(), at: now(), reviewerId: me._id, userId: d.userId, action: decision, reason }).catch(() => {});
-    await notify(db, d.userId, 'verify', null, { text: decision === 'approve' ? 'Deine Verifizierung wurde bestaetigt. Willkommen im Frauenbereich!' : decision === 'reject' ? 'Deine Verifizierung wurde abgelehnt: ' + reason : 'Deine Verifizierung wurde abgelehnt.', link: '#/women' }).catch(() => {});
+    await notify(db, d.userId, 'verify', null, { text: message, link: '#/women' }).catch(() => {});
     return { ok: true };
   }, { auth: true });
 }
