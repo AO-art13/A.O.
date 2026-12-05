@@ -1,0 +1,257 @@
+// ─────────────────────────────────────────────────────────────
+//  Owner-Kontrollzentrum: nur fuer den Betreiber (@berhanor).
+//  Jede Route prueft SERVERSEITIG, ob der angemeldete Nutzer der
+//  Owner ist. Das Widget im Browser ist nur Komfort, keine Sicherheit.
+//  Owner-Benutzername ueberschreibbar mit der Umgebungsvariable OWNER_USERNAME.
+// ─────────────────────────────────────────────────────────────
+import { now, newId, fail, str, bool, intParam } from './core.js';
+import { userCard, searchRegex } from './model.js';
+
+const OWNER = String(process.env.OWNER_USERNAME || 'berhanor').toLowerCase();
+const OWNER_ID = process.env.OWNER_ID || '';   // optional: zusaetzlich an die feste Konto-ID binden
+export const isOwner = (u) => !!u && String(u.usernameLower || u.username || '').toLowerCase() === OWNER && (!OWNER_ID || u._id === OWNER_ID);
+
+function owner(ctx) {
+  if (!isOwner(ctx.user)) fail(403, 'Nur der Betreiber hat Zugriff.');
+  return ctx.user;
+}
+
+async function logAction(db, user, action, target, extra = {}) {
+  await db.collection('adminlog').insertOne({ _id: newId(), at: now(), by: user._id, action, target, ...extra }).catch(() => {});
+}
+
+async function purgeUser(ctx, userId) {
+  const { db, storage } = ctx;
+  const videos = await db.collection('videos').find({ authorId: userId }).toArray();
+  for (const v of videos) {
+    try { await storage.destroy(v.mediaPublicId, v.resourceType); if (v.thumbnailPublicId) await storage.destroy(v.thumbnailPublicId, 'image'); } catch {}
+  }
+  const ids = videos.map((v) => v._id);
+  const follows = await db.collection('follows').find({ $or: [{ followerId: userId }, { followingId: userId }] }).toArray();
+  for (const f of follows) {
+    if (f.followerId === userId) await db.collection('users').updateOne({ _id: f.followingId }, { $inc: { followersCount: -1 } });
+    else await db.collection('users').updateOne({ _id: f.followerId }, { $inc: { followingCount: -1 } });
+  }
+  await Promise.all([
+    db.collection('videos').deleteMany({ authorId: userId }),
+    db.collection('comments').deleteMany({ $or: [{ userId }, { videoId: { $in: ids } }] }),
+    db.collection('reactions').deleteMany({ $or: [{ userId }, { videoId: { $in: ids } }] }),
+    db.collection('views').deleteMany({ $or: [{ userId }, { videoId: { $in: ids } }] }),
+    db.collection('adviews').deleteMany({ videoId: { $in: ids } }),
+    db.collection('follows').deleteMany({ $or: [{ followerId: userId }, { followingId: userId }] }),
+    db.collection('blocks').deleteMany({ $or: [{ blockerId: userId }, { blockedId: userId }] }),
+    db.collection('memberships').deleteMany({ userId }),
+    db.collection('messages').updateMany({ senderId: userId }, { $set: { deletedForAll: true, text: '' } }),
+    db.collection('notifications').deleteMany({ $or: [{ userId }, { actorId: userId }] }),
+    db.collection('sessions').deleteMany({ userId }),
+    db.collection('chats').updateMany({ ownerId: userId }, { $set: { ownerId: null } }),
+    db.collection('users').deleteOne({ _id: userId })
+  ]);
+}
+
+export function registerAdminRoutes(r) {
+  r.get('/api/admin/me', async (ctx) => ({ owner: isOwner(ctx.user) }), { auth: true });
+
+  r.get('/api/admin/overview', async (ctx) => {
+    owner(ctx); const { db } = ctx;
+    const c = (n, q = {}) => db.collection(n).countDocuments(q);
+    const [users, videos, comments, chats, messages, suspended] = await Promise.all([
+      c('users'), c('videos'), c('comments'), c('chats'), c('messages'), c('users', { suspended: true })
+    ]);
+    const recent = await db.collection('users').find({}).sort({ createdAt: -1 }).limit(8).toArray();
+    return { counts: { users, videos, comments, chats, messages, suspended }, recentUsers: recent.map(userCard) };
+  }, { auth: true });
+
+  // ── Nutzer ──
+  r.get('/api/admin/users', async (ctx) => {
+    owner(ctx); const { db, query } = ctx;
+    const q = String(query.q || '').trim().slice(0, 60);
+    const filter = q ? { $or: [{ username: searchRegex(q) }, { name: searchRegex(q) }, { email: searchRegex(q) }] } : {};
+    const list = await db.collection('users').find(filter).sort({ createdAt: -1 }).limit(intParam(query.limit, { min: 1, max: 100, fallback: 40 })).toArray();
+    return { users: list.map((u) => ({ ...userCard(u), email: u.email || '', gender: u.gender || null, suspended: !!u.suspended, createdAt: u.createdAt, lastSeenAt: u.lastSeenAt || null })) };
+  }, { auth: true });
+
+  r.get('/api/admin/users/:id', async (ctx) => {
+    owner(ctx); const { db, params } = ctx;
+    const u = await db.collection('users').findOne({ _id: params.id });
+    if (!u) fail(404, 'Nutzer nicht gefunden.');
+    const ms = await db.collection('memberships').find({ userId: u._id }).toArray();
+    const chats = await db.collection('chats').find({ _id: { $in: ms.map((m) => m.chatId) } }).toArray();
+    const cm = new Map(chats.map((c) => [c._id, c]));
+    const videos = await db.collection('videos').find({ authorId: u._id }).sort({ createdAt: -1 }).limit(30).toArray();
+    return {
+      user: { ...userCard(u), email: u.email || '', bio: u.bio || '', gender: u.gender || null, suspended: !!u.suspended, createdAt: u.createdAt, lastSeenAt: u.lastSeenAt || null, followersCount: u.followersCount || 0, followingCount: u.followingCount || 0, settings: u.settings || {} },
+      groups: ms.map((m) => { const c = cm.get(m.chatId); return c ? { id: c._id, name: c.type === 'dm' ? 'Privatchat' : c.name, type: c.type, role: m.role } : null; }).filter(Boolean),
+      videos: videos.map((v) => ({ id: v._id, title: v.title, kind: v.kind, views: v.views || 0, visibility: v.visibility, createdAt: v.createdAt }))
+    };
+  }, { auth: true });
+
+  r.patch('/api/admin/users/:id', async (ctx) => {
+    const me = owner(ctx); const { db, params, body } = ctx;
+    const u = await db.collection('users').findOne({ _id: params.id });
+    if (!u) fail(404, 'Nutzer nicht gefunden.');
+    const set = {};
+    if (body.name !== undefined) set.name = str(body.name, { max: 60, min: 1, field: 'Name' });
+    if (body.bio !== undefined) set.bio = str(body.bio, { max: 500, field: 'Bio' });
+    if (body.verified !== undefined) set.verified = bool(body.verified, !!u.verified);
+    if (body.gender !== undefined && ['male', 'female', null].includes(body.gender)) set.gender = body.gender;
+    if (body.suspended !== undefined) {
+      if (u._id === me._id) fail(400, 'Du kannst dich nicht selbst sperren.');
+      set.suspended = bool(body.suspended, false);
+    }
+    await db.collection('users').updateOne({ _id: u._id }, { $set: set });
+    if (set.suspended) await db.collection('sessions').deleteMany({ userId: u._id });
+    await logAction(db, me, 'user.update', u._id, { fields: Object.keys(set) });
+    return { ok: true };
+  }, { auth: true });
+
+  r.delete('/api/admin/users/:id', async (ctx) => {
+    const me = owner(ctx);
+    if (ctx.params.id === me._id) fail(400, 'Das Owner-Konto kann hier nicht geloescht werden.');
+    const u = await ctx.db.collection('users').findOne({ _id: ctx.params.id }, { projection: { username: 1 } });
+    if (!u) fail(404, 'Nutzer nicht gefunden.');
+    await purgeUser(ctx, u._id);
+    await logAction(ctx.db, me, 'user.delete', u._id, { username: u.username });
+    return { ok: true };
+  }, { auth: true });
+
+  // ── Beitraege & Kommentare ──
+  r.get('/api/admin/videos', async (ctx) => {
+    owner(ctx); const { db, query } = ctx;
+    const q = String(query.q || '').trim().slice(0, 60);
+    const list = await db.collection('videos').find(q ? { title: searchRegex(q) } : {}).sort({ createdAt: -1 }).limit(60).toArray();
+    const authors = await db.collection('users').find({ _id: { $in: [...new Set(list.map((v) => v.authorId))] } }).toArray();
+    const am = new Map(authors.map((a) => [a._id, a]));
+    return { videos: list.map((v) => ({ id: v._id, title: v.title, kind: v.kind, category: v.category, views: v.views || 0, visibility: v.visibility, createdAt: v.createdAt, author: userCard(am.get(v.authorId)) })) };
+  }, { auth: true });
+
+  r.patch('/api/admin/videos/:id', async (ctx) => {
+    const me = owner(ctx); const { db, params, body } = ctx;
+    const set = {};
+    if (body.title !== undefined) set.title = str(body.title, { max: 120, min: 1, field: 'Titel' });
+    if (body.visibility !== undefined && ['public', 'unlisted', 'private'].includes(body.visibility)) set.visibility = body.visibility;
+    const res = await db.collection('videos').updateOne({ _id: params.id }, { $set: set });
+    await logAction(db, me, 'video.update', params.id, { fields: Object.keys(set) });
+    return { ok: true };
+  }, { auth: true });
+
+  r.delete('/api/admin/videos/:id', async (ctx) => {
+    const me = owner(ctx); const { db, storage, params } = ctx;
+    const v = await db.collection('videos').findOne({ _id: params.id });
+    if (!v) fail(404, 'Beitrag nicht gefunden.');
+    try { await storage.destroy(v.mediaPublicId, v.resourceType); if (v.thumbnailPublicId) await storage.destroy(v.thumbnailPublicId, 'image'); } catch {}
+    await Promise.all(['videos', 'comments', 'reactions', 'views', 'adviews'].map((n) => db.collection(n).deleteMany(n === 'videos' ? { _id: v._id } : { videoId: v._id })));
+    await logAction(db, me, 'video.delete', v._id, { title: v.title });
+    return { ok: true };
+  }, { auth: true });
+
+  r.get('/api/admin/videos/:id/comments', async (ctx) => {
+    owner(ctx); const { db, params } = ctx;
+    const list = await db.collection('comments').find({ videoId: params.id }).sort({ createdAt: -1 }).limit(100).toArray();
+    const us = await db.collection('users').find({ _id: { $in: [...new Set(list.map((c) => c.userId))] } }).toArray();
+    const um = new Map(us.map((x) => [x._id, x]));
+    return { comments: list.map((c) => ({ id: c._id, text: c.text, createdAt: c.createdAt, author: userCard(um.get(c.userId)) })) };
+  }, { auth: true });
+
+  r.delete('/api/admin/comments/:id', async (ctx) => {
+    const me = owner(ctx);
+    await ctx.db.collection('comments').deleteOne({ _id: ctx.params.id });
+    await logAction(ctx.db, me, 'comment.delete', ctx.params.id);
+    return { ok: true };
+  }, { auth: true });
+
+  // ── Gruppen & Chats ──
+  r.get('/api/admin/groups', async (ctx) => {
+    owner(ctx); const { db } = ctx;
+    const chats = await db.collection('chats').find({ type: 'group' }).sort({ lastMessageAt: -1 }).toArray();
+    const out = [];
+    for (const c of chats) out.push({ id: c._id, name: c.name, icon: c.icon, system: !!c.system, isPublic: !!c.isPublic, members: await db.collection('memberships').countDocuments({ chatId: c._id }) });
+    return { groups: out };
+  }, { auth: true });
+
+  r.get('/api/admin/groups/:id', async (ctx) => {
+    owner(ctx); const { db, params } = ctx;
+    const chat = await db.collection('chats').findOne({ _id: params.id });
+    if (!chat) fail(404, 'Chat nicht gefunden.');
+    const ms = await db.collection('memberships').find({ chatId: chat._id }).sort({ joinedAt: 1 }).toArray();
+    const us = await db.collection('users').find({ _id: { $in: ms.map((m) => m.userId) } }).toArray();
+    const um = new Map(us.map((x) => [x._id, x]));
+    return {
+      group: { id: chat._id, name: chat.name || 'Privatchat', type: chat.type, icon: chat.icon, system: !!chat.system, description: chat.description || '' },
+      members: ms.map((m) => ({ ...userCard(um.get(m.userId)), role: m.role, gender: um.get(m.userId)?.gender || null }))
+    };
+  }, { auth: true });
+
+  r.patch('/api/admin/groups/:id', async (ctx) => {
+    const me = owner(ctx); const { db, params, body } = ctx;
+    const set = {};
+    if (body.name !== undefined) set.name = str(body.name, { max: 60, min: 2, field: 'Name' });
+    if (body.description !== undefined) set.description = str(body.description, { max: 300, field: 'Beschreibung' });
+    await db.collection('chats').updateOne({ _id: params.id }, { $set: set });
+    await logAction(db, me, 'group.update', params.id, { fields: Object.keys(set) });
+    return { ok: true };
+  }, { auth: true });
+
+  r.delete('/api/admin/groups/:id', async (ctx) => {
+    const me = owner(ctx); const { db, params } = ctx;
+    const chat = await db.collection('chats').findOne({ _id: params.id });
+    if (!chat) fail(404, 'Chat nicht gefunden.');
+    if (chat.system) fail(400, 'Systemgruppen koennen nicht geloescht werden.');
+    await Promise.all([
+      db.collection('chats').deleteOne({ _id: chat._id }),
+      db.collection('memberships').deleteMany({ chatId: chat._id }),
+      db.collection('messages').deleteMany({ chatId: chat._id })
+    ]);
+    await logAction(db, me, 'group.delete', chat._id, { name: chat.name });
+    return { ok: true };
+  }, { auth: true });
+
+  // Mitglied hinzufuegen oder verschieben (from -> to)
+  r.post('/api/admin/groups/:id/members', async (ctx) => {
+    const me = owner(ctx); const { db, params, body } = ctx;
+    const chat = await db.collection('chats').findOne({ _id: params.id, type: 'group' });
+    if (!chat) fail(404, 'Gruppe nicht gefunden.');
+    const u = await db.collection('users').findOne({ _id: String(body.userId || '') }, { projection: { _id: 1 } });
+    if (!u) fail(404, 'Nutzer nicht gefunden.');
+    if (!(await db.collection('memberships').findOne({ chatId: chat._id, userId: u._id }))) {
+      await db.collection('memberships').insertOne({ _id: newId(), chatId: chat._id, userId: u._id, role: 'member', joinedAt: now(), lastReadAt: now(), muted: false, archived: false, pinned: false, markedUnread: false, clearedAt: null, hidden: false });
+    }
+    if (body.fromChatId && body.fromChatId !== chat._id && body.fromChatId !== 'main') {
+      await db.collection('memberships').deleteOne({ chatId: String(body.fromChatId), userId: u._id });
+    }
+    await db.collection('chats').updateOne({ _id: chat._id }, { $pull: { bannedIds: u._id } });
+    await logAction(db, me, 'member.move', u._id, { to: chat._id, from: body.fromChatId || null });
+    return { ok: true };
+  }, { auth: true });
+
+  r.delete('/api/admin/groups/:id/members/:userId', async (ctx) => {
+    const me = owner(ctx); const { db, params } = ctx;
+    if (params.id === 'main') fail(400, 'Aus der Hauptgruppe wird nicht entfernt.');
+    await db.collection('memberships').deleteOne({ chatId: params.id, userId: params.userId });
+    await logAction(db, me, 'member.remove', params.userId, { chat: params.id });
+    return { ok: true };
+  }, { auth: true });
+
+  // Einsicht in alle Nachrichten eines Chats (auch Privatchats)
+  r.get('/api/admin/chats/:id/messages', async (ctx) => {
+    const me = owner(ctx); const { db, params } = ctx;
+    const list = await db.collection('messages').find({ chatId: params.id }).sort({ createdAt: -1 }).limit(100).toArray();
+    const us = await db.collection('users').find({ _id: { $in: [...new Set(list.map((m) => m.senderId).filter(Boolean))] } }).toArray();
+    const um = new Map(us.map((x) => [x._id, x]));
+    await logAction(db, me, 'chat.view', params.id);
+    return { messages: list.reverse().map((m) => ({ id: m._id, text: m.text, type: m.type, deleted: !!m.deletedForAll, createdAt: m.createdAt, sender: userCard(um.get(m.senderId)) })) };
+  }, { auth: true });
+
+  r.delete('/api/admin/messages/:id', async (ctx) => {
+    const me = owner(ctx);
+    await ctx.db.collection('messages').updateOne({ _id: ctx.params.id }, { $set: { deletedForAll: true, text: '' } });
+    await logAction(ctx.db, me, 'message.delete', ctx.params.id);
+    return { ok: true };
+  }, { auth: true });
+
+  r.get('/api/admin/log', async (ctx) => {
+    owner(ctx);
+    const list = await ctx.db.collection('adminlog').find({}).sort({ at: -1 }).limit(60).toArray();
+    return { log: list.map((l) => ({ at: l.at, action: l.action, target: l.target, extra: l.fields || l.username || l.title || l.name || '' })) };
+  }, { auth: true });
+}

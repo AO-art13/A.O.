@@ -20,6 +20,7 @@ function describeDevice(ua) {
 
 async function createSession(ctx, user) {
   const { db, config, req } = ctx;
+  if (user.suspended) fail(403, 'Dieses Konto wurde gesperrt.');
   const device = describeDevice(req.headers['user-agent']);
   const session = { _id: newId(), userId: user._id, device: device.label, mobile: device.mobile, createdAt: now(), lastSeenAt: now() };
   await db.collection('sessions').insertOne(session);
