@@ -16,6 +16,7 @@ const KEEP_DAYS = 30;
 const IMG_RE = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/;
 
 import { isReviewer } from './model.js';
+import { notify } from './api-users.js';
 
 function checkImage(data) {
   const s = String(data || '');
@@ -99,6 +100,9 @@ export function registerVerifyRoutes(r) {
     if (!doc || !doc.idImage || !doc.faceImage) fail(400, 'Bitte lade beide Fotos hoch.');
     if (doc.status === 'pending') return stateOut(user, doc);
     await db.collection('verifications').updateOne({ _id: user._id }, { $set: { status: 'pending', submittedAt: now(), updatedAt: now(), consentAt: now() } });
+    // Glocken-Meldung an alle Pruefenden (ohne Inhalt der Fotos)
+    const all = await db.collection('users').find({ $or: [{ verifier: true }, { usernameLower: String(process.env.OWNER_USERNAME || 'berhanor4477').toLowerCase() }] }).toArray();
+    for (const rv of all) if (rv._id !== user._id && isReviewer(rv)) await notify(db, rv._id, 'verify', user, { text: 'Neuer Verifizierungs-Antrag von ' + user.name, link: '#/women' }).catch(() => {});
     return stateOut(user, { ...doc, status: 'pending' });
   }, { auth: true });
 
@@ -153,7 +157,7 @@ export function registerVerifyRoutes(r) {
     if (Object.keys(set).length) await db.collection('users').updateOne({ _id: d.userId }, { $set: set });
     if (decision === 'fraud') await removeFromWomenChats(db, d.userId);
     await db.collection('verifylog').insertOne({ _id: newId(), at: now(), reviewerId: me._id, userId: d.userId, action: decision, reason }).catch(() => {});
-    await db.collection('notifications').insertOne({ _id: newId(), userId: d.userId, type: 'verify', text: decision === 'approve' ? 'Deine Verifizierung wurde bestaetigt. Willkommen im Frauenbereich!' : decision === 'reject' ? 'Deine Verifizierung wurde abgelehnt: ' + reason : 'Deine Verifizierung wurde abgelehnt.', createdAt: now(), read: false }).catch(() => {});
+    await notify(db, d.userId, 'verify', null, { text: decision === 'approve' ? 'Deine Verifizierung wurde bestaetigt. Willkommen im Frauenbereich!' : decision === 'reject' ? 'Deine Verifizierung wurde abgelehnt: ' + reason : 'Deine Verifizierung wurde abgelehnt.', link: '#/women' }).catch(() => {});
     return { ok: true };
   }, { auth: true });
 }
