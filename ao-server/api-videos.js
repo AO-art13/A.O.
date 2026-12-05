@@ -7,7 +7,7 @@ import { now, newId, fail, str, oneOf, bool, intParam, rateLimit, hashKey, readB
 import { CATEGORIES, userCard, searchRegex } from './model.js';
 import { notify, loadUsersMap, canViewProfile } from './api-users.js';
 
-const VIEW_DEDUP_MS = 6 * 3600 * 1000;   // gleicher Zuschauer zaehlt erst nach 6 Std. erneut
+const VIEW_DEDUP_MS = 20 * 1000;   // jede komplett angesehene Wiedergabe zaehlt; nur Doppelsendungen binnen 20 s werden ignoriert
 const AD_DEDUP_MS = 10 * 60 * 1000;      // Werbe-Aufruf pro Zuschauer & Video alle 10 Min.
 const EDIT_FIELDS = ['title', 'description', 'category', 'tags', 'visibility', 'format', 'commentsEnabled', 'allowDownload', 'language'];
 
