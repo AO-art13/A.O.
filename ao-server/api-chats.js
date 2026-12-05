@@ -171,6 +171,7 @@ export function registerChatRoutes(r) {
   r.get('/api/chats/directory', async (ctx) => {
     const { db, user, query } = ctx;
     const q = { type: 'group', isPublic: true };
+    if (!user.womenVerified) q.womenOnly = { $ne: true };
     const s = String(query.q || '').trim().slice(0, 60);
     if (s) q.$or = [{ name: searchRegex(s) }, { description: searchRegex(s) }];
     const groups = await db.collection('chats').find(q).sort({ lastMessageAt: -1 }).limit(60).toArray();
@@ -180,7 +181,7 @@ export function registerChatRoutes(r) {
       const members = await db.collection('memberships').find({ chatId: g._id }, { projection: { userId: 1 } }).toArray();
       const usersMap = await loadUsersMap(db, members.map((m) => m.userId).slice(0, 300));
       const online = [...usersMap.values()].filter(isOnline).length;
-      out.push({ id: g._id, name: g.name, icon: g.icon, description: g.description, system: !!g.system, members: members.length, online, isMember: mine.has(g._id) });
+      out.push({ id: g._id, name: g.name, icon: g.icon, description: g.description, system: !!g.system, members: members.length, online, isMember: mine.has(g._id), womenOnly: !!g.womenOnly, genderRestriction: g.womenOnly ? 'female' : 'all' });
     }
     return { groups: out };
   }, { auth: true });
@@ -193,7 +194,10 @@ export function registerChatRoutes(r) {
     const description = str(body.description || '', { max: 300, field: 'Beschreibung' });
     const icon = str(body.icon || '💬', { max: 8, field: 'Symbol' }) || '💬';
     await assertGroupLimit(db, user._id);
+    const womenOnly = body.genderRestriction === 'female';
+    if (womenOnly && !user.womenVerified) fail(403, 'Frauen-Gruppen koennen nur verifizierte Frauen erstellen.');
     const chat = {
+      womenOnly,
       _id: newId(), type: 'group', system: false, name, description, icon, ownerId: user._id,
       isPublic: bool(body.isPublic, true), inviteCode: newId().slice(0, 10), pinned: null,
       lastMessage: null, lastMessageAt: now(), createdAt: now()
@@ -209,7 +213,7 @@ export function registerChatRoutes(r) {
     const { db, user } = ctx;
     await assertGroupLimit(db, user._id);
     const mine = new Set((await db.collection('memberships').find({ userId: user._id }).toArray()).map((m) => m.chatId));
-    const candidates = (await db.collection('chats').find({ type: 'group', isPublic: true }).toArray()).filter((c) => !mine.has(c._id));
+    const candidates = (await db.collection('chats').find({ type: 'group', isPublic: true }).toArray()).filter((c) => !mine.has(c._id) && (!c.womenOnly || user.womenVerified));
     if (!candidates.length) fail(404, 'Du bist bereits in allen offenen Gruppen. Erstelle doch eine eigene!');
     const chat = candidates[Math.floor(Math.random() * candidates.length)];
     await addMember(db, chat._id, user._id, 'member');
@@ -222,6 +226,7 @@ export function registerChatRoutes(r) {
     const { db, user, params, body } = ctx;
     const chat = await getChat(db, params.id);
     if (chat.type !== 'group') fail(400, 'Diesem Chat kann man nicht beitreten.');
+    if (chat.womenOnly && !user.womenVerified) fail(403, 'Dieser Bereich ist nur fuer verifizierte Frauen.');
     if (await getMembership(db, chat._id, user._id, false)) return { chatId: chat._id, already: true };
     if (!chat.isPublic && body.code !== chat.inviteCode) fail(403, 'Diese Gruppe ist privat. Du brauchst einen gueltigen Einladungslink.');
     if ((chat.bannedIds || []).includes(user._id)) fail(403, 'Du wurdest aus dieser Gruppe entfernt.');

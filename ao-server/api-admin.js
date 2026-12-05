@@ -6,6 +6,7 @@
 // ─────────────────────────────────────────────────────────────
 import { now, newId, fail, str, bool, intParam } from './core.js';
 import { userCard, searchRegex } from './model.js';
+import { removeFromWomenChats } from './api-verify.js';
 
 const OWNER = String(process.env.OWNER_USERNAME || 'berhanor4477').toLowerCase();
 const OWNER_ID = process.env.OWNER_ID || '';   // optional: zusaetzlich an die feste Konto-ID binden
@@ -60,6 +61,39 @@ export function registerAdminRoutes(r) {
     ]);
     const recent = await db.collection('users').find({}).sort({ createdAt: -1 }).limit(8).toArray();
     return { counts: { users, videos, comments, chats, messages, suspended, openReports, underReview }, recentUsers: recent.map(userCard) };
+  }, { auth: true });
+
+  // ── Frauen-Team (Pruefer-Rolle) und Verifizierungs-Verwaltung ──
+  // Der Betreiber sieht NIE die Ausweis-/Gesichtsfotos. Er bestimmt nur, welche Frauen pruefen duerfen.
+  r.get('/api/admin/verifiers', async (ctx) => {
+    owner(ctx); const { db } = ctx;
+    const list = await db.collection('users').find({ verifier: true }).toArray();
+    const pending = await db.collection('verifications').countDocuments({ status: 'pending' });
+    return { verifiers: list.map((u) => ({ ...userCard(u), gender: u.gender || null })), pending };
+  }, { auth: true });
+
+  r.post('/api/admin/verifiers', async (ctx) => {
+    const me = owner(ctx); const { db, body } = ctx;
+    const uname = String(body.username || '').replace(/^@/, '').trim().toLowerCase();
+    const u = await db.collection('users').findOne({ usernameLower: uname });
+    if (!u) fail(404, 'Nutzerin nicht gefunden.');
+    const on = bool(body.on, true);
+    if (on && u.gender !== 'female') fail(400, 'Nur Frauen koennen Pruefende sein (Geschlecht muss „weiblich“ sein).');
+    await db.collection('users').updateOne({ _id: u._id }, { $set: { verifier: on } });
+    await logAction(db, me, on ? 'verifier.add' : 'verifier.remove', u._id, { username: u.username });
+    return { ok: true };
+  }, { auth: true });
+
+  // Verifizierung entziehen bzw. Sperre aufheben (ohne Bilder-Einsicht)
+  r.post('/api/admin/users/:id/women', async (ctx) => {
+    const me = owner(ctx); const { db, params, body } = ctx;
+    const u = await db.collection('users').findOne({ _id: params.id });
+    if (!u) fail(404, 'Nutzer nicht gefunden.');
+    if (body.action === 'revoke') { await db.collection('users').updateOne({ _id: u._id }, { $set: { womenVerified: false } }); await removeFromWomenChats(db, u._id); }
+    else if (body.action === 'unblock') await db.collection('users').updateOne({ _id: u._id }, { $set: { verifyBlocked: false } });
+    else fail(400, 'Unbekannte Aktion.');
+    await logAction(db, me, 'women.' + body.action, u._id, { username: u.username });
+    return { ok: true };
   }, { auth: true });
 
   // ── Meldungen (Cockpit) ──

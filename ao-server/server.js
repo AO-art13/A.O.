@@ -22,6 +22,7 @@ import { registerChatRoutes, ensureSystemGroups } from './api-chats.js';
 import { registerAdminRoutes } from './api-admin.js';
 import { registerShopRoutes } from './api-shop.js';
 import { registerReportRoutes } from './api-reports.js';
+import { registerVerifyRoutes } from './api-verify.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const env = process.env;
@@ -96,6 +97,7 @@ async function main() {
   registerAdminRoutes(router);
   registerShopRoutes(router);
   registerReportRoutes(router);
+  registerVerifyRoutes(router);
 
   const lastSeenWrites = new Map();
 

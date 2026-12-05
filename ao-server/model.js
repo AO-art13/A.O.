@@ -115,6 +115,8 @@ export function privateUser(user) {
     bannerUrl: user.bannerUrl || '',
     gender: user.gender || null,
     genderVersion: user.genderVersion || null,
+    womenVerified: !!user.womenVerified,
+    verifier: !!(user.verifier && user.gender === 'female'),
     hasPassword: !!user.passwordHash,
     googleLinked: !!user.googleSub,
     createdAt: user.createdAt,
