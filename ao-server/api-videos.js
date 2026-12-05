@@ -49,6 +49,7 @@ export function videoOut(v, author, extra = {}) {
     dislikes: v.dislikes || 0,
     comments: v.commentsCount || 0,
     commentsEnabled: v.commentsEnabled !== false,
+    underReview: !!v.underReview,
     allowDownload: v.allowDownload !== false,
     language: v.language || '',
     captions: (v.captions || []).map((c) => ({ lang: c.lang, label: c.label })),
@@ -247,6 +248,7 @@ export function registerVideoRoutes(r) {
   r.patch('/api/videos/:id', async (ctx) => {
     const { db, body, storage } = ctx;
     const v = await loadVideo(ctx, { mustOwn: true });
+    if (v.underReview) fail(403, 'Dieser Beitrag wird gerade geprueft und kann nicht geaendert werden.');
     const set = validateEdit(Object.fromEntries(EDIT_FIELDS.filter((k) => body[k] !== undefined).map((k) => [k, body[k]])), v);
     if (v.kind === 'nasheed' || v.kind === 'podcast') delete set.format;
     if (body.thumbnail !== undefined) {

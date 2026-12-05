@@ -55,11 +55,59 @@ export function registerAdminRoutes(r) {
   r.get('/api/admin/overview', async (ctx) => {
     owner(ctx); const { db } = ctx;
     const c = (n, q = {}) => db.collection(n).countDocuments(q);
-    const [users, videos, comments, chats, messages, suspended] = await Promise.all([
-      c('users'), c('videos'), c('comments'), c('chats'), c('messages'), c('users', { suspended: true })
+    const [users, videos, comments, chats, messages, suspended, openReports, underReview] = await Promise.all([
+      c('users'), c('videos'), c('comments'), c('chats'), c('messages'), c('users', { suspended: true }), c('reports', { status: 'open' }), c('videos', { underReview: true })
     ]);
     const recent = await db.collection('users').find({}).sort({ createdAt: -1 }).limit(8).toArray();
-    return { counts: { users, videos, comments, chats, messages, suspended }, recentUsers: recent.map(userCard) };
+    return { counts: { users, videos, comments, chats, messages, suspended, openReports, underReview }, recentUsers: recent.map(userCard) };
+  }, { auth: true });
+
+  // ── Meldungen (Cockpit) ──
+  r.get('/api/admin/reports', async (ctx) => {
+    owner(ctx); const { db } = ctx;
+    const rows = await db.collection('reports').find({ status: 'open' }).sort({ createdAt: -1 }).limit(500).toArray();
+    const groups = new Map();
+    for (const x of rows) {
+      const k = x.type + ':' + x.targetId;
+      const g = groups.get(k) || { type: x.type, targetId: x.targetId, reporters: new Set(), reasons: {}, notes: [], latestAt: x.createdAt };
+      g.reporters.add(x.reporterId); g.reasons[x.reason] = (g.reasons[x.reason] || 0) + 1; if (x.note && g.notes.length < 5) g.notes.push(x.note);
+      groups.set(k, g);
+    }
+    const items = [];
+    for (const g of groups.values()) {
+      let target = null;
+      if (g.type === 'video') { const v = await db.collection('videos').findOne({ _id: g.targetId }); if (v) { const a = await db.collection('users').findOne({ _id: v.authorId }); target = { title: v.title, kind: v.kind, visibility: v.visibility, underReview: !!v.underReview, mediaUrl: v.mediaUrl, thumbnailUrl: v.thumbnailUrl, author: userCard(a) }; } }
+      if (g.type === 'comment') { const c = await db.collection('comments').findOne({ _id: g.targetId }); if (c) { const a = await db.collection('users').findOne({ _id: c.userId }); target = { text: c.text, author: userCard(a) }; } }
+      if (g.type === 'user') { const u = await db.collection('users').findOne({ _id: g.targetId }); if (u) target = { author: userCard(u), suspended: !!u.suspended }; }
+      items.push({ type: g.type, targetId: g.targetId, count: g.reporters.size, reasons: g.reasons, notes: g.notes, latestAt: g.latestAt, target });
+    }
+    items.sort((a, b) => (b.target && b.target.underReview ? 1 : 0) - (a.target && a.target.underReview ? 1 : 0) || b.count - a.count);
+    return { items };
+  }, { auth: true });
+
+  // action: dismiss (Meldung unbegruendet → Beitrag wieder freigeben) | remove (Inhalt entfernen / Nutzer sperren)
+  r.post('/api/admin/reports/resolve', async (ctx) => {
+    const me = owner(ctx); const { db, body } = ctx;
+    const type = String(body.type || ''), targetId = String(body.targetId || '');
+    const action = body.action === 'remove' ? 'remove' : 'dismiss';
+    if (!['video', 'comment', 'user'].includes(type)) fail(400, 'Unbekannte Meldungsart.');
+    if (type === 'video') {
+      const v = await db.collection('videos').findOne({ _id: targetId });
+      if (v && action === 'dismiss' && v.underReview) await db.collection('videos').updateOne({ _id: v._id }, { $set: { underReview: false, visibility: v.prevVisibility || 'public' }, $unset: { prevVisibility: '', reviewAt: '' } });
+      if (v && action === 'remove') {
+        try { await ctx.storage.destroy(v.mediaPublicId, v.resourceType); if (v.thumbnailPublicId) await ctx.storage.destroy(v.thumbnailPublicId, 'image'); } catch { /* egal */ }
+        await Promise.all(['videos', 'comments', 'reactions', 'views', 'adviews'].map((n) => db.collection(n).deleteMany(n === 'videos' ? { _id: v._id } : { videoId: v._id })));
+      }
+    }
+    if (type === 'comment' && action === 'remove') await db.collection('comments').deleteOne({ _id: targetId });
+    if (type === 'user' && action === 'remove') {
+      if (targetId === me._id) fail(400, 'Das Owner-Konto kann nicht gesperrt werden.');
+      await db.collection('users').updateOne({ _id: targetId }, { $set: { suspended: true } });
+      await db.collection('sessions').deleteMany({ userId: targetId });
+    }
+    await db.collection('reports').updateMany({ type, targetId, status: 'open' }, { $set: { status: action === 'remove' ? 'actioned' : 'dismissed', resolvedAt: now(), resolvedBy: me._id } });
+    await logAction(db, me, 'report.' + action, targetId, { type });
+    return { ok: true };
   }, { auth: true });
 
   // ── Nutzer ──

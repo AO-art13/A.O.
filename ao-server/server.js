@@ -21,6 +21,7 @@ import { registerVideoRoutes } from './api-videos.js';
 import { registerChatRoutes, ensureSystemGroups } from './api-chats.js';
 import { registerAdminRoutes } from './api-admin.js';
 import { registerShopRoutes } from './api-shop.js';
+import { registerReportRoutes } from './api-reports.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const env = process.env;
@@ -49,7 +50,7 @@ async function connectDatabase() {
 async function createIndexes(db) {
   const idx = [
     ['users', { usernameLower: 1 }], ['users', { emailLower: 1 }], ['users', { googleSub: 1 }],
-    ['sessions', { userId: 1 }], ['products', { active: 1, createdAt: -1 }], ['orders', { userId: 1, createdAt: -1 }], ['orders', { status: 1, expiresAt: 1 }],
+    ['sessions', { userId: 1 }], ['products', { active: 1, createdAt: -1 }], ['reports', { status: 1, type: 1, targetId: 1 }], ['orders', { userId: 1, createdAt: -1 }], ['orders', { status: 1, expiresAt: 1 }],
     ['videos', { visibility: 1, createdAt: -1 }], ['videos', { authorId: 1, createdAt: -1 }], ['videos', { kind: 1, views: -1 }],
     ['comments', { videoId: 1, createdAt: -1 }], ['reactions', { userId: 1, value: 1 }], ['views', { userId: 1, lastAt: -1 }],
     ['follows', { followerId: 1 }], ['follows', { followingId: 1 }], ['blocks', { blockerId: 1 }],
@@ -94,6 +95,7 @@ async function main() {
   registerChatRoutes(router);
   registerAdminRoutes(router);
   registerShopRoutes(router);
+  registerReportRoutes(router);
 
   const lastSeenWrites = new Map();
 
