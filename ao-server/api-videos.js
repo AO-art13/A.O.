@@ -9,12 +9,22 @@ import { notify, loadUsersMap, canViewProfile } from './api-users.js';
 
 const VIEW_DEDUP_MS = 6 * 3600 * 1000;   // gleicher Zuschauer zaehlt erst nach 6 Std. erneut
 const AD_DEDUP_MS = 10 * 60 * 1000;      // Werbe-Aufruf pro Zuschauer & Video alle 10 Min.
-const EDIT_FIELDS = ['title', 'description', 'category', 'tags', 'visibility', 'format', 'commentsEnabled'];
+const EDIT_FIELDS = ['title', 'description', 'category', 'tags', 'visibility', 'format', 'commentsEnabled', 'allowDownload', 'language'];
 
 function viewerKeyOf(ctx) {
   if (ctx.user) return 'u:' + ctx.user._id;
   const anon = String(ctx.req.headers['x-viewer-key'] || '').slice(0, 64);
   return 'a:' + hashKey(anon + '|' + ctx.ip);
+}
+
+// SRT oder WebVTT annehmen und als sauberes WebVTT speichern
+function toVtt(text) {
+  let t = String(text).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trim();
+  if (!/^WEBVTT/.test(t)) {
+    t = 'WEBVTT\n\n' + t.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2');
+  }
+  if (!/-->/.test(t)) fail(400, 'Die Datei enthaelt keine Untertitel (erwartet: .vtt oder .srt).');
+  return t.replace(/<script[\s\S]*?<\/script>/gi, '');
 }
 
 export function videoOut(v, author, extra = {}) {
@@ -39,6 +49,9 @@ export function videoOut(v, author, extra = {}) {
     dislikes: v.dislikes || 0,
     comments: v.commentsCount || 0,
     commentsEnabled: v.commentsEnabled !== false,
+    allowDownload: v.allowDownload !== false,
+    language: v.language || '',
+    captions: (v.captions || []).map((c) => ({ lang: c.lang, label: c.label })),
     createdAt: v.createdAt,
     updatedAt: v.updatedAt,
     author: userCard(author),
@@ -69,6 +82,8 @@ async function loadVideo(ctx, { mustOwn = false } = {}) {
   return v;
 }
 
+const LANG_RE = /^[a-zA-Z]{2,3}(-[a-zA-Z]{2,4})?$/;
+
 function cleanTags(tags) {
   const arr = Array.isArray(tags) ? tags : String(tags || '').split(',');
   return [...new Set(arr.map((t) => String(t).trim().replace(/^#/, '')).filter(Boolean).map((t) => t.slice(0, 30)))].slice(0, 12);
@@ -83,6 +98,8 @@ function validateEdit(body, current) {
   if (body.visibility !== undefined) out.visibility = oneOf(body.visibility, ['public', 'unlisted', 'private'], current ? current.visibility : 'public');
   if (body.format !== undefined) out.format = oneOf(body.format, ['standard', 'short'], current ? current.format : 'standard');
   if (body.commentsEnabled !== undefined) out.commentsEnabled = bool(body.commentsEnabled, true);
+  if (body.allowDownload !== undefined) out.allowDownload = bool(body.allowDownload, true);
+  if (body.language !== undefined) out.language = LANG_RE.test(String(body.language)) ? String(body.language).toLowerCase() : '';
   return out;
 }
 
@@ -110,7 +127,7 @@ export function registerVideoRoutes(r) {
     const { db, query, user } = ctx;
     const limit = intParam(query.limit, { min: 1, max: 60, fallback: 24 });
     const q = { visibility: 'public' };
-    if (query.kind) q.kind = query.kind === 'media' ? { $in: ['video', 'image'] } : oneOf(query.kind, ['video', 'image', 'nasheed'], 'video');
+    if (query.kind) q.kind = query.kind === 'media' ? { $in: ['video', 'image'] } : oneOf(query.kind, ['video', 'image', 'nasheed', 'podcast'], 'video');
     if (query.format) q.format = oneOf(query.format, ['standard', 'short'], 'standard');
     if (query.category && query.category !== 'Alle') q.category = String(query.category);
     if (query.before) q.createdAt = { $lt: String(query.before) };
@@ -184,14 +201,14 @@ export function registerVideoRoutes(r) {
   r.post('/api/videos', async (ctx) => {
     const { db, body, user, storage } = ctx;
     rateLimit('post:' + user._id, 30, 3600000);
-    const kind = oneOf(body.kind, ['video', 'image', 'nasheed'], null);
+    const kind = oneOf(body.kind, ['video', 'image', 'nasheed', 'podcast'], null);
     if (!kind) fail(400, 'Unbekannte Beitragsart.');
     const media = body.media || {};
     storage.assertOwnMedia(media);
-    const expected = kind === 'image' ? 'image' : kind === 'nasheed' ? 'audio' : 'video';
+    const expected = kind === 'image' ? 'image' : (kind === 'nasheed' || kind === 'podcast') ? 'audio' : 'video';
     const mediaType = oneOf(media.mediaType, ['video', 'image', 'audio'], expected);
     if (mediaType !== expected) fail(400, 'Die Datei passt nicht zur Beitragsart.');
-    const fields = validateEdit({ visibility: 'public', category: kind === 'nasheed' ? 'Nasheed' : 'Community', ...body }, null);
+    const fields = validateEdit({ visibility: 'public', category: kind === 'nasheed' ? 'Nasheed' : kind === 'podcast' ? 'Podcast' : 'Community', ...body }, null);
     if (!fields.title) fail(400, 'Bitte einen Titel angeben.');
     let thumb = null;
     if (body.thumbnail) { storage.assertOwnMedia(body.thumbnail); thumb = body.thumbnail; }
@@ -199,13 +216,16 @@ export function registerVideoRoutes(r) {
       _id: newId(),
       authorId: user._id,
       kind,
-      format: kind === 'nasheed' ? 'standard' : (fields.format || 'standard'),
+      format: (kind === 'nasheed' || kind === 'podcast') ? 'standard' : (fields.format || 'standard'),
       title: fields.title,
       description: fields.description || '',
       category: fields.category,
       tags: fields.tags || [],
       visibility: fields.visibility,
       commentsEnabled: fields.commentsEnabled !== false,
+      allowDownload: fields.allowDownload !== false,
+      language: fields.language || '',
+      captions: [],
       mediaUrl: media.url,
       mediaPublicId: media.publicId,
       mediaType,
@@ -228,7 +248,7 @@ export function registerVideoRoutes(r) {
     const { db, body, storage } = ctx;
     const v = await loadVideo(ctx, { mustOwn: true });
     const set = validateEdit(Object.fromEntries(EDIT_FIELDS.filter((k) => body[k] !== undefined).map((k) => [k, body[k]])), v);
-    if (v.kind === 'nasheed') delete set.format;
+    if (v.kind === 'nasheed' || v.kind === 'podcast') delete set.format;
     if (body.thumbnail !== undefined) {
       if (body.thumbnail === null) {
         if (v.thumbnailPublicId) storage.destroy(v.thumbnailPublicId, 'image');
@@ -245,6 +265,34 @@ export function registerVideoRoutes(r) {
     await db.collection('videos').updateOne({ _id: v._id }, { $set: set });
     const fresh = await db.collection('videos').findOne({ _id: v._id });
     return { video: videoOut(fresh, ctx.user) };
+  }, { auth: true });
+
+  // Untertitel: Liste, Abruf (als WebVTT-Text), Hochladen/Ersetzen, Loeschen
+  r.get('/api/videos/:id/captions/:lang', async (ctx) => {
+    const v = await loadVideo(ctx);
+    const c = (v.captions || []).find((x) => x.lang === String(ctx.params.lang).toLowerCase());
+    if (!c) fail(404, 'Keine Untertitel in dieser Sprache.');
+    return { lang: c.lang, label: c.label, vtt: c.vtt };
+  });
+
+  r.post('/api/videos/:id/captions', async (ctx) => {
+    const v = await loadVideo(ctx, { mustOwn: true });
+    const lang = String(ctx.body.lang || '').toLowerCase();
+    if (!LANG_RE.test(lang)) fail(400, 'Bitte eine gueltige Sprache angeben (z. B. de, en, ar).');
+    const label = str(ctx.body.label || lang.toUpperCase(), { max: 40, min: 1, field: 'Name' });
+    const vtt = toVtt(str(ctx.body.content || '', { max: 400000, min: 1, field: 'Untertitel-Datei', trim: false }));
+    const caps = (v.captions || []).filter((c) => c.lang !== lang);
+    if (caps.length >= 12) fail(400, 'Es sind hoechstens 12 Untertitel-Sprachen moeglich.');
+    caps.push({ lang, label, vtt });
+    await ctx.db.collection('videos').updateOne({ _id: v._id }, { $set: { captions: caps, updatedAt: now() } });
+    return { captions: caps.map((c) => ({ lang: c.lang, label: c.label })) };
+  }, { auth: true });
+
+  r.delete('/api/videos/:id/captions/:lang', async (ctx) => {
+    const v = await loadVideo(ctx, { mustOwn: true });
+    const caps = (v.captions || []).filter((c) => c.lang !== String(ctx.params.lang).toLowerCase());
+    await ctx.db.collection('videos').updateOne({ _id: v._id }, { $set: { captions: caps, updatedAt: now() } });
+    return { captions: caps.map((c) => ({ lang: c.lang, label: c.label })) };
   }, { auth: true });
 
   r.delete('/api/videos/:id', async (ctx) => {

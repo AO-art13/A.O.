@@ -41,6 +41,8 @@ export async function canViewProfile(db, viewer, owner) {
   if (viewer && viewer._id === owner._id) return true;
   if (viewer && (owner.blockedIds || []).includes(viewer._id)) return false;
   const vis = mergeSettings(owner.settings).privacy.profileVisibility;
+  // Frauenprofile: fuer Maenner nur sichtbar, wenn die Frau ihr Profil ausdruecklich auf "oeffentlich" gestellt hat
+  if (owner.gender === 'female' && viewer && viewer.gender === 'male' && vis !== 'public') return false;
   if (vis === 'public') return true;
   if (vis === 'followers') return !!viewer && isFollowing(db, viewer._id, owner._id);
   return false;
@@ -74,6 +76,7 @@ export function registerUserRoutes(r) {
     return {
       profile: {
         ...userCard(owner),
+        gender: owner.gender || null,
         bio: owner.bio || '',
         website: owner.website || '',
         location: owner.location || '',
@@ -118,7 +121,21 @@ export function registerUserRoutes(r) {
       set.website = w;
     }
     if (body.location !== undefined) set.location = str(body.location, { max: 80, field: 'Ort' });
-    if (body.gender !== undefined) set.gender = ['male', 'female'].includes(body.gender) ? body.gender : null;
+    if (body.gender !== undefined) {
+      const g = ['male', 'female'].includes(body.gender) ? body.gender : null;
+      const ver = body.genderVersion ? str(String(body.genderVersion), { max: 40, field: 'Version' }) : null;
+      // Aenderung nur erlaubt, wenn noch nichts bestaetigt wurde oder eine neue Zuruecksetzungs-Version vorliegt
+      const locked = user.gender && user.genderVersion && (!ver || ver === user.genderVersion);
+      if (g && !locked) {
+        set.gender = g;
+        set.genderVersion = ver || 'v1';
+        if (g === 'female') {
+          const cur = mergeSettings(user.settings);
+          cur.privacy.profileVisibility = 'private';   // Frauen starten automatisch privat
+          set.settings = cur;
+        }
+      }
+    }
     for (const field of ['avatar', 'banner']) {
       const media = body[field];
       if (media === null) { set[field + 'Url'] = ''; set[field + 'PublicId'] = null; }
@@ -152,6 +169,7 @@ export function registerUserRoutes(r) {
       users: list
         .filter((u) => u._id === viewerId || mergeSettings(u.settings).privacy.showInSearch)
         .filter((u) => !viewerId || !(u.blockedIds || []).includes(viewerId))
+        .filter((u) => !(ctx.user && ctx.user.gender === 'male' && u.gender === 'female' && mergeSettings(u.settings).privacy.profileVisibility !== 'public'))
         .slice(0, 20)
         .map((u) => ({ ...userCard(u), online: isOnline(u), followersCount: u.followersCount || 0 }))
     };
@@ -165,6 +183,7 @@ export function registerUserRoutes(r) {
     const target = await db.collection('users').findOne({ _id: params.id });
     if (!target) fail(404, 'Nutzer nicht gefunden.');
     if ((target.blockedIds || []).includes(user._id) || (user.blockedIds || []).includes(target._id)) fail(403, 'Folgen ist nicht moeglich.');
+    if (user.gender === 'male' && target.gender === 'female' && mergeSettings(target.settings).privacy.profileVisibility !== 'public') fail(403, 'Dieses Profil ist privat.');
     const key = user._id + ':' + target._id;
     if (!(await db.collection('follows').findOne({ _id: key }))) {
       await db.collection('follows').insertOne({ _id: key, followerId: user._id, followingId: target._id, createdAt: now() });
