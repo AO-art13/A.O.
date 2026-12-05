@@ -15,7 +15,7 @@ const MAX_IMG_CHARS = 850000;          // ca. 600 KB Bild pro Anfrage (JSON-Limi
 const KEEP_DAYS = 30;
 const IMG_RE = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/;
 
-export const isReviewer = (u) => !!u && !!u.verifier && u.gender === 'female';
+import { isReviewer } from './model.js';
 
 function checkImage(data) {
   const s = String(data || '');
@@ -51,7 +51,7 @@ function stateOut(user, doc) {
 }
 
 function reviewer(ctx) {
-  if (!isReviewer(ctx.user)) fail(403, 'Nur verifizierte Frauen aus dem Team koennen Antraege pruefen.');
+  if (!isReviewer(ctx.user)) fail(403, 'Nur Pruefende aus dem Team koennen Antraege pruefen.');
   return ctx.user;
 }
 

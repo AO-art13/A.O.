@@ -22,7 +22,7 @@ export function registerReportRoutes(r) {
 
     let targetUserId = null;
     if (type === 'video') { const v = await db.collection('videos').findOne({ _id: targetId }); if (!v) fail(404, 'Beitrag nicht gefunden.'); targetUserId = v.authorId; }
-    if (type === 'comment') { const c = await db.collection('comments').findOne({ _id: targetId }); if (!c) fail(404, 'Kommentar nicht gefunden.'); targetUserId = c.userId; }
+    if (type === 'comment') { const c = await db.collection('comments').findOne({ _id: targetId }); if (!c || (c.section === 'women' && !user.womenVerified)) fail(404, 'Kommentar nicht gefunden.'); targetUserId = c.userId; }
     if (type === 'user') { const u = await db.collection('users').findOne({ _id: targetId }, { projection: { _id: 1 } }); if (!u) fail(404, 'Profil nicht gefunden.'); targetUserId = u._id; }
     if (targetUserId === user._id) fail(400, 'Eigene Inhalte kannst du nicht melden.');
 

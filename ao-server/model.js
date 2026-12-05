@@ -104,6 +104,15 @@ export function userCard(user) {
   };
 }
 
+// Pruefende fuer die Frauen-Verifizierung: Frauen mit Pruef-Rolle.
+// TESTPHASE: Der Betreiber (@berhanor4477) darf zusaetzlich selbst pruefen, solange VERIFY_OWNER_REVIEW nicht auf "0" steht.
+const OWNER_NAME = String(process.env.OWNER_USERNAME || 'berhanor4477').toLowerCase();
+export function isReviewer(u) {
+  if (!u) return false;
+  if (u.verifier && u.gender === 'female') return true;
+  return process.env.VERIFY_OWNER_REVIEW !== '0' && String(u.usernameLower || u.username || '').toLowerCase() === OWNER_NAME;
+}
+
 // Eigene, vollstaendige Kontodaten (nur fuer den Nutzer selbst)
 export function privateUser(user) {
   return {
@@ -116,7 +125,7 @@ export function privateUser(user) {
     gender: user.gender || null,
     genderVersion: user.genderVersion || null,
     womenVerified: !!user.womenVerified,
-    verifier: !!(user.verifier && user.gender === 'female'),
+    verifier: isReviewer(user),
     hasPassword: !!user.passwordHash,
     googleLinked: !!user.googleSub,
     createdAt: user.createdAt,
