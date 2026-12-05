@@ -33,7 +33,10 @@ export function defaultSettings() {
       autoplay: true,
       volume: 80,
       bgMusic: true,
-      bgMusicVolume: 40
+      bgMusicVolume: 40,
+      captions: false,
+      ccLang: '',
+      quality: 0
     },
     appearance: {
       mode: 'dark',      // dark | light | system
@@ -65,6 +68,9 @@ export function sanitizeSettings(input, current) {
   s.playback.autoplay = bool(pb.autoplay, s.playback.autoplay);
   if (pb.volume !== undefined) s.playback.volume = intParam(pb.volume, { min: 0, max: 100, fallback: s.playback.volume });
   s.playback.bgMusic = bool(pb.bgMusic, s.playback.bgMusic);
+  s.playback.captions = bool(pb.captions, s.playback.captions);
+  if (typeof pb.ccLang === 'string') s.playback.ccLang = pb.ccLang.replace(/[^a-zA-Z-]/g, '').slice(0, 12);
+  if (pb.quality !== undefined) s.playback.quality = [0, 144, 240, 360, 480, 720, 1080, 1440, 2160].includes(Number(pb.quality)) ? Number(pb.quality) : 0;
   if (pb.bgMusicVolume !== undefined) s.playback.bgMusicVolume = intParam(pb.bgMusicVolume, { min: 0, max: 100, fallback: s.playback.bgMusicVolume });
 
   s.appearance.mode = oneOf(a.mode, ['dark', 'light', 'system'], s.appearance.mode);
