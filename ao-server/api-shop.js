@@ -34,6 +34,7 @@ const eur = (cents) => (cents / 100).toFixed(2);
 const productOut = (p, withStock = true) => ({
   id: p._id, title: p.title, description: p.description || '', priceCents: p.priceCents, category: p.category,
   stock: withStock ? p.stock : undefined, inStock: p.stock > 0, active: p.active !== false,
+  material: p.material || '', manufacturer: p.manufacturer || '',
   images: (p.images || []).map((i) => i.url), video: p.video ? p.video.url : null,
   meta: withStock ? { images: p.images || [], video: p.video || null } : undefined, sold: p.sold || 0, createdAt: p.createdAt
 });
@@ -103,7 +104,7 @@ function totals(c, items) {
 const orderOut = (o, c) => ({
   id: o._id, number: o.number, status: o.status, method: o.method, items: o.items, subtotalCents: o.subtotalCents, shippingCents: o.shippingCents,
   totalCents: o.totalCents, address: o.address, createdAt: o.createdAt, paidAt: o.paidAt || null, expiresAt: o.expiresAt, tracking: o.tracking || '',
-  cancelReason: o.cancelReason || '', paypalOrderId: o.paypalOrderId || null,
+  cancelReason: o.cancelReason || '', withdrawal: o.withdrawal || null, paypalOrderId: o.paypalOrderId || null,
   bank: o.method === 'sepa' && o.status === 'awaiting_payment' && c ? { iban: c.iban, bic: c.bic, holder: c.holder, bank: c.bank, reference: o.number, amount: eur(o.totalCents) } : null
 });
 
@@ -146,6 +147,8 @@ export function registerShopRoutes(r) {
       if (!Number.isInteger(stock) || stock < 0 || stock > 100000) fail(400, 'Bitte eine gueltige Stueckzahl angeben.');
       out.stock = stock;
     }
+    if (b.material !== undefined) out.material = str(b.material || '', { max: 300, field: 'Material' });
+    if (b.manufacturer !== undefined) out.manufacturer = str(b.manufacturer || '', { max: 400, field: 'Hersteller' });
     if (!current || b.category !== undefined) out.category = oneOf(b.category, SHOP_CATEGORIES, 'other');
     if (b.active !== undefined) out.active = bool(b.active, true);
     if (b.images !== undefined) {
@@ -328,6 +331,20 @@ export function registerShopRoutes(r) {
     await releaseStock(ctx.db, o);
     return { ok: true };
   }, { auth: true });
+
+  // ── Widerrufsbutton (Pflicht seit 19.06.2026): ohne Anmeldung moeglich, Eingangsbestaetigung mit Zeitstempel ──
+  r.post('/api/shop/withdraw', async (ctx) => {
+    const { db, body, ip } = ctx;
+    rateLimit('withdraw:' + ip, 10, 3600000);
+    const number = str(body.number, { max: 20, min: 4, field: 'Bestellnummer' }).toUpperCase();
+    const email = str(body.email, { max: 120, min: 5, field: 'E-Mail' }).toLowerCase();
+    const name = str(body.name, { max: 80, min: 2, field: 'Name' });
+    const o = await db.collection('orders').findOne({ number });
+    if (!o || o.address.email.toLowerCase() !== email) fail(404, 'Zu diesen Angaben wurde keine Bestellung gefunden.');
+    const at = now();
+    if (!o.withdrawal) await db.collection('orders').updateOne({ _id: o._id }, { $set: { withdrawal: { at, name }, updatedAt: at } });
+    return { received: true, number: o.number, receivedAt: (o.withdrawal && o.withdrawal.at) || at };
+  });
 
   // ── Owner: alle Bestellungen verwalten ──
   r.get('/api/shop/admin/orders', async (ctx) => {
