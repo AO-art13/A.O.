@@ -5,6 +5,7 @@ import crypto from 'crypto';
 import { now, newId, fail, signJwt, hashPassword, checkPassword, str, rateLimit } from './core.js';
 import { verifyGoogleIdToken } from './google.js';
 import { defaultSettings, privateUser, uniqueUsername, MIN_AGE, PARENT_AGE, parseBirthDate } from './model.js';
+import { syncMainGroup } from './maingroups.js';
 import { mailEnabled, sendMail, verifyMail, resetMail, parentMail } from './mailer.js';
 
 const VERIFY_TTL = 48 * 3600 * 1000;
@@ -76,14 +77,8 @@ async function createSession(ctx, user) {
 }
 
 // Neue Nutzer automatisch der Hauptgruppe hinzufuegen
-async function joinMainGroup(db, userId) {
-  const exists = await db.collection('memberships').findOne({ chatId: 'main', userId });
-  if (!exists) {
-    await db.collection('memberships').insertOne({
-      _id: newId(), chatId: 'main', userId, role: 'member', joinedAt: now(), lastReadAt: now(),
-      muted: false, archived: false, pinned: false, markedUnread: false, clearedAt: null
-    });
-  }
+async function joinMainGroup(db, user) {
+  await syncMainGroup(db, user);
 }
 
 async function createUser(db, fields) {
@@ -114,7 +109,7 @@ async function createUser(db, fields) {
     lastSeenAt: now()
   };
   await db.collection('users').insertOne(user);
-  await joinMainGroup(db, user._id);
+  await joinMainGroup(db, user);
   return user;
 }
 
@@ -134,7 +129,7 @@ export function registerAuthRoutes(r) {
     if (!user) {
       user = await createUser(db, { name: g.name || g.email.split('@')[0], email: g.email, googleSub: g.sub, avatarUrl: g.picture, emailVerified: !!g.emailVerified, termsAcceptedAt: now() });
     } else {
-      await joinMainGroup(db, user._id);
+      await joinMainGroup(db, user);
       user = await users.findOne({ _id: user._id });
     }
     return createSession(ctx, user);
@@ -188,7 +183,7 @@ export function registerAuthRoutes(r) {
       if (user && !user.passwordHash && user.googleSub) fail(401, 'Dieses Konto nutzt Google-Anmeldung. Bitte mit Google anmelden.');
       fail(401, 'E-Mail oder Passwort ist falsch.');
     }
-    await joinMainGroup(db, user._id);
+    await joinMainGroup(db, user);
     return createSession(ctx, user);
   });
 

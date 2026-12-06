@@ -343,7 +343,7 @@ export function registerAdminRoutes(r) {
     if (!(await db.collection('memberships').findOne({ chatId: chat._id, userId: u._id }))) {
       await db.collection('memberships').insertOne({ _id: newId(), chatId: chat._id, userId: u._id, role: 'member', joinedAt: now(), lastReadAt: now(), muted: false, archived: false, pinned: false, markedUnread: false, clearedAt: null, hidden: false });
     }
-    if (body.fromChatId && body.fromChatId !== chat._id && body.fromChatId !== 'main') {
+    if (body.fromChatId && body.fromChatId !== chat._id && body.fromChatId !== 'main' && body.fromChatId !== 'main_f') {
       await db.collection('memberships').deleteOne({ chatId: String(body.fromChatId), userId: u._id });
     }
     await db.collection('chats').updateOne({ _id: chat._id }, { $pull: { bannedIds: u._id } });
@@ -353,7 +353,7 @@ export function registerAdminRoutes(r) {
 
   r.delete('/api/admin/groups/:id/members/:userId', async (ctx) => {
     const me = staff(ctx); const { db, params } = ctx;
-    if (params.id === 'main') fail(400, 'Aus der Hauptgruppe wird nicht entfernt.');
+    if (params.id === 'main' || params.id === 'main_f') fail(400, 'Aus der Hauptgruppe wird nicht entfernt.');
     await db.collection('memberships').deleteOne({ chatId: params.id, userId: params.userId });
     await logAction(db, me, 'member.remove', params.userId, { chat: params.id });
     return { ok: true };

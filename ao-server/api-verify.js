@@ -8,6 +8,7 @@
 //  - Unentschiedene Antraege werden nach 30 Tagen automatisch geloescht.
 //  - Entscheidung: freigeben | ablehnen | Betrugsverdacht (sperrt weitere Antraege).
 // ─────────────────────────────────────────────────────────────
+import { syncMainGroup } from './maingroups.js';
 import crypto from 'crypto';
 import { now, newId, fail, str, oneOf, rateLimit } from './core.js';
 
@@ -162,6 +163,7 @@ export function registerVerifyRoutes(r) {
     const set = decision === 'approve' ? { womenVerified: true, womenVerifiedAt: now() } : decision === 'fraud' ? { verifyBlocked: true, womenVerified: false } : {};
     if (Object.keys(set).length) await db.collection('users').updateOne({ _id: d.userId }, { $set: set });
     if (decision === 'fraud') await removeFromWomenChats(db, d.userId);
+    if (decision === 'approve') { const vu = await db.collection('users').findOne({ _id: d.userId }); await syncMainGroup(db, vu); }
     await db.collection('verifylog').insertOne({ _id: newId(), at: now(), reviewerId: me._id, userId: d.userId, action: decision, reason }).catch(() => {});
     await notify(db, d.userId, 'verify', null, { text: message, link: '#/women' }).catch(() => {});
     return { ok: true };

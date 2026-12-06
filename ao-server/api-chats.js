@@ -8,13 +8,14 @@
 import { now, newId, fail, str, bool, intParam, rateLimit } from './core.js';
 import { userCard, isOnline, mergeSettings, searchRegex } from './model.js';
 import { loadUsersMap, isFollowing } from './api-users.js';
+import { isMainId } from './maingroups.js';
 
 const MAX_EXTRA_GROUPS = 5;          // neben der Hauptgruppe
 const EDIT_WINDOW_MS = 15 * 60 * 1000;
 const ALLOWED_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🔥', '👏'];
 
 export const SYSTEM_GROUPS = [
-  { _id: 'main', name: 'Hauptgruppe', icon: '👑', description: 'Die offizielle Hauptgruppe der A.O.-Community. Jeder ist automatisch dabei.' },
+  { _id: 'main', name: 'Hauptgruppe Männer', icon: '👑', description: 'Die offizielle Hauptgruppe der A.O.-Community für Männer. Jeder Mann ist automatisch dabei.', genderRestriction: 'male' },
   { _id: 'g_natur', name: 'Natur & Achtsamkeit', icon: '🌿', description: 'Naturerlebnisse, frische Luft und kleine Auszeiten im Gruenen.' },
   { _id: 'g_gaming', name: 'Gaming Zone', icon: '🎮', description: 'Multiplayer-Abende, neue Games und Zocker-Talk.' },
   { _id: 'g_tech', name: 'Tech Talk', icon: '💡', description: 'Gadgets, Apps und Neuigkeiten aus der Welt der Technik.' },
@@ -31,7 +32,7 @@ export async function ensureSystemGroups(db) {
     if (!exists) {
       await db.collection('chats').insertOne({
         _id: g._id, type: 'group', system: true, name: g.name, icon: g.icon, description: g.description,
-        ownerId: null, isPublic: true, inviteCode: newId().slice(0, 10), pinned: null,
+        ownerId: null, isPublic: true, inviteCode: newId().slice(0, 10), pinned: null, genderRestriction: g.genderRestriction || 'all',
         lastMessage: null, lastMessageAt: now(), createdAt: now()
       });
     }
@@ -249,7 +250,7 @@ export function registerChatRoutes(r) {
     assertCanEnter(user, chat);
     if (!chat.isPublic && body.code !== chat.inviteCode) fail(403, 'Diese Gruppe ist privat. Du brauchst einen gueltigen Einladungslink.');
     if ((chat.bannedIds || []).includes(user._id)) fail(403, 'Du wurdest aus dieser Gruppe entfernt.');
-    if (chat._id !== 'main') await assertGroupLimit(db, user._id);
+    if (!isMainId(chat._id)) await assertGroupLimit(db, user._id);
     await addMember(db, chat._id, user._id, 'member');
     await systemMessage(db, chat, `${user.name} ist der Gruppe beigetreten.`);
     return { chatId: chat._id };
@@ -258,7 +259,7 @@ export function registerChatRoutes(r) {
   r.post('/api/chats/:id/leave', async (ctx) => {
     const { db, user, params } = ctx;
     const chat = await getChat(db, params.id);
-    if (chat._id === 'main') fail(400, 'Die Hauptgruppe kann man nicht verlassen.');
+    if (isMainId(chat._id)) fail(400, 'Die Hauptgruppe kann man nicht verlassen.');
     if (chat.type !== 'group') fail(400, 'Privatchats kannst du loeschen, aber nicht verlassen.');
     const m = await getMembership(db, chat._id, user._id);
     await db.collection('memberships').deleteOne({ _id: m._id });
@@ -567,7 +568,7 @@ async function addMember(db, chatId, userId, role, extra = {}) {
 }
 
 async function assertGroupLimit(db, userId) {
-  const memberships = await db.collection('memberships').find({ userId, chatId: { $ne: 'main' } }).toArray();
+  const memberships = await db.collection('memberships').find({ userId, chatId: { $nin: ['main', 'main_f'] } }).toArray();
   if (!memberships.length) return;
   const chats = await db.collection('chats').find({ _id: { $in: memberships.map((m) => m.chatId) }, type: 'group' }, { projection: { _id: 1 } }).toArray();
   if (chats.length >= MAX_EXTRA_GROUPS) fail(409, `Du kannst maximal ${MAX_EXTRA_GROUPS} Gruppen (plus Hauptgruppe) angehoeren. Verlasse zuerst eine Gruppe.`, { code: 'GROUP_LIMIT' });

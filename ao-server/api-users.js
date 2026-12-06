@@ -5,6 +5,7 @@
 import { now, newId, fail, str, rateLimit, intParam } from './core.js';
 import { requestParentConsent } from './api-auth.js';
 import { mailEnabled } from './mailer.js';
+import { syncMainGroup } from './maingroups.js';
 import { userCard, privateUser, mergeSettings, sanitizeSettings, isOnline, USERNAME_RE, searchRegex, MIN_AGE, PARENT_AGE, parseBirthDate } from './model.js';
 
 // ── Benachrichtigungen ──
@@ -150,6 +151,7 @@ export function registerUserRoutes(r) {
     }
     if (Object.keys(set).length) await db.collection('users').updateOne({ _id: user._id }, { $set: set });
     const fresh = await db.collection('users').findOne({ _id: user._id });
+    if (set.gender) await syncMainGroup(db, fresh);
     return { user: privateUser(fresh) };
   }, { auth: true });
 

@@ -19,6 +19,7 @@ import { registerAuthRoutes } from './api-auth.js';
 import { registerUserRoutes } from './api-users.js';
 import { registerVideoRoutes } from './api-videos.js';
 import { registerChatRoutes, ensureSystemGroups } from './api-chats.js';
+import { migrateMainGroups } from './maingroups.js';
 import { registerAdminRoutes } from './api-admin.js';
 import { registerShopRoutes } from './api-shop.js';
 import { registerReportRoutes } from './api-reports.js';
@@ -88,6 +89,7 @@ async function main() {
   config.jwtSecret = await loadJwtSecret(db);
   config.dbKind = dbKind;
   await ensureSystemGroups(db);
+  await migrateMainGroups(db);
 
   const storage = createStorage({
     cloudinaryUrl: env.CLOUDINARY_URL,
