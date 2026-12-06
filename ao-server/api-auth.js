@@ -4,11 +4,12 @@
 import crypto from 'crypto';
 import { now, newId, fail, signJwt, hashPassword, checkPassword, str, rateLimit } from './core.js';
 import { verifyGoogleIdToken } from './google.js';
-import { defaultSettings, privateUser, uniqueUsername, MIN_AGE, parseBirthDate } from './model.js';
-import { mailEnabled, sendMail, verifyMail, resetMail } from './mailer.js';
+import { defaultSettings, privateUser, uniqueUsername, MIN_AGE, PARENT_AGE, parseBirthDate } from './model.js';
+import { mailEnabled, sendMail, verifyMail, resetMail, parentMail } from './mailer.js';
 
 const VERIFY_TTL = 48 * 3600 * 1000;
 const RESET_TTL = 3600 * 1000;
+const PARENT_TTL = 7 * 24 * 3600 * 1000;
 const sha = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
 const mailLang = (body) => (body && body.language === 'en' ? 'en' : 'de');
 
@@ -25,6 +26,22 @@ async function consumeToken(db, raw, type) {
   if (!row || row.expiresAt < now()) fail(400, 'Dieser Link ist abgelaufen oder ungültig. Bitte fordere einen neuen an.');
   await db.collection('mail_tokens').deleteOne({ _id: row._id });
   return row;
+}
+
+// Zustimmung der Eltern (13-15 Jahre): Link per E-Mail an die Eltern, Konto bleibt bis dahin gesperrt
+export async function requestParentConsent(db, user, parentEmail, lang) {
+  const token = await issueToken(db, user._id, 'parent', PARENT_TTL);
+  const m = parentMail(user, token, lang);
+  const ok = await sendMail({ to: parentEmail, ...m }).catch(() => false);
+  if (ok) await db.collection('users').updateOne({ _id: user._id }, { $set: { parentConsent: { email: parentEmail, status: 'pending', sentAt: now() } } });
+  return ok;
+}
+
+function checkParentEmail(body, ownEmail) {
+  const pe = str(body.parentEmail, { max: 120, min: 3, field: 'E-Mail der Eltern' }).toLowerCase();
+  if (!EMAIL_RE.test(pe)) fail(400, 'Bitte eine gültige E-Mail-Adresse der Eltern eingeben.');
+  if (ownEmail && pe === ownEmail) fail(400, 'Die E-Mail-Adresse der Eltern muss sich von deiner eigenen unterscheiden.');
+  return pe;
 }
 
 async function sendVerification(db, user, lang) {
@@ -50,6 +67,7 @@ function describeDevice(ua) {
 async function createSession(ctx, user) {
   const { db, config, req } = ctx;
   if (user.suspended) fail(403, 'Dieses Konto wurde gesperrt.');
+  if (user.parentConsent && user.parentConsent.status === 'pending') fail(403, 'Dein Konto wartet noch auf die Zustimmung deiner Eltern.', { code: 'PARENT_PENDING' });
   const device = describeDevice(req.headers['user-agent']);
   const session = { _id: newId(), userId: user._id, device: device.label, mobile: device.mobile, createdAt: now(), lastSeenAt: now() };
   await db.collection('sessions').insertOne(session);
@@ -135,7 +153,19 @@ export function registerAuthRoutes(r) {
     if (bd.error) fail(400, bd.error);
     if (bd.age < MIN_AGE) fail(403, `Du musst mindestens ${MIN_AGE} Jahre alt sein, um A.O. zu nutzen.`, { code: 'UNDERAGE' });
     if (await db.collection('users').findOne({ emailLower: email })) fail(409, 'Fuer diese E-Mail gibt es bereits ein Konto. Bitte anmelden.');
+    const minor = bd.age < PARENT_AGE;
+    const parentEmail = minor ? checkParentEmail(body, email) : null;
+    if (minor && !mailEnabled()) fail(503, 'Für Konten unter 16 Jahren ist gerade keine Zustimmung der Eltern möglich (E-Mail-Versand nicht eingerichtet).');
     const user = await createUser(db, { name, email, passwordHash: hashPassword(password), emailVerified: false, birthDate: bd.iso, termsAcceptedAt: now() });
+    if (minor) {
+      const ok = await requestParentConsent(db, user, parentEmail, mailLang(body));
+      if (!ok) {
+        await db.collection('users').deleteOne({ _id: user._id });
+        await db.collection('memberships').deleteMany({ userId: user._id });
+        fail(503, 'Die E-Mail an deine Eltern konnte nicht gesendet werden. Bitte prüfe die Adresse und versuche es später erneut.');
+      }
+      return { pendingParent: true, parentEmail };
+    }
     if (mailEnabled()) {
       const sent = await sendVerification(db, user, mailLang(body)).catch(() => false);
       if (!sent) {
@@ -162,8 +192,48 @@ export function registerAuthRoutes(r) {
     return createSession(ctx, user);
   });
 
+  // Eltern: Anfrage ansehen / entscheiden (Link aus der E-Mail)
+  r.post('/api/auth/parent-info', async (ctx) => {
+    const { db, body, ip } = ctx;
+    rateLimit('parent-ip:' + ip, 30, 600000);
+    const row = await db.collection('mail_tokens').findOne({ _id: sha(body.token), type: 'parent' });
+    if (!row || row.expiresAt < now()) fail(400, 'Dieser Link ist abgelaufen oder ungültig. Bitte fordere einen neuen an.');
+    const u = await db.collection('users').findOne({ _id: row.userId });
+    if (!u) fail(400, 'Dieser Link ist abgelaufen oder ungültig. Bitte fordere einen neuen an.');
+    return { name: u.name };
+  });
+
+  r.post('/api/auth/parent-consent', async (ctx) => {
+    const { db, body, ip } = ctx;
+    rateLimit('parent-ip:' + ip, 20, 600000);
+    const row = await consumeToken(db, body.token, 'parent');
+    const u = await db.collection('users').findOne({ _id: row.userId });
+    if (!u) fail(400, 'Dieser Link ist abgelaufen oder ungültig. Bitte fordere einen neuen an.');
+    if (body.approve === true) {
+      await db.collection('users').updateOne({ _id: u._id }, { $set: { 'parentConsent.status': 'approved', 'parentConsent.at': now() } });
+      if (mailEnabled()) sendVerification(db, u, mailLang(body)).catch(() => {});
+      return { ok: true, approved: true };
+    }
+    await db.collection('users').deleteOne({ _id: u._id });
+    await db.collection('memberships').deleteMany({ userId: u._id });
+    await db.collection('sessions').deleteMany({ userId: u._id });
+    return { ok: true, approved: false };
+  });
+
+  // Neuer Link an die Eltern (z. B. abgelaufen)
+  r.post('/api/auth/parent-resend', async (ctx) => {
+    const { db, body, ip } = ctx;
+    rateLimit('parent-resend:' + ip, 5, 3600000);
+    const email = str(body.email, { max: 120, field: 'E-Mail' }).toLowerCase();
+    const u = await db.collection('users').findOne({ emailLower: email });
+    if (u && u.parentConsent && u.parentConsent.status === 'pending' && checkPassword(String(body.password || ''), u.passwordHash)) {
+      await requestParentConsent(db, u, u.parentConsent.email, mailLang(body));
+    }
+    return { ok: true };
+  });
+
   // Oeffentliche Angaben fuer die Anmeldemasken
-  r.get('/api/auth/config', async () => ({ mail: mailEnabled(), minAge: MIN_AGE }));
+  r.get('/api/auth/config', async () => ({ mail: mailEnabled(), minAge: MIN_AGE, parentAge: PARENT_AGE }));
 
   // Passwort vergessen: schickt immer dieselbe Antwort (verraet nicht, ob die Adresse existiert)
   r.post('/api/auth/forgot', async (ctx) => {

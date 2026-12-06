@@ -78,6 +78,20 @@ export function verifyMail(user, token, lang = 'de') {
   };
 }
 
+export function parentMail(child, token, lang = 'de') {
+  const link = `${siteUrl()}/?parent=${token}`;
+  const en = lang === 'en';
+  return {
+    subject: en ? 'Parental consent needed – A.O.' : 'Zustimmung der Eltern erforderlich – A.O.',
+    html: layout(en ? 'Parental consent' : 'Zustimmung der Eltern',
+      en ? `Someone signed up for the social network A.O. with your email address as parent contact: ${esc(child.name)}. Because they are under 16, they may only use A.O. with your consent. Please review and decide. The link is valid for 7 days.`
+        : `Jemand hat sich beim sozialen Netzwerk A.O. angemeldet und deine E-Mail-Adresse als Kontakt der Eltern angegeben: ${esc(child.name)}. Weil die Person unter 16 Jahre alt ist, darf sie A.O. nur mit deiner Zustimmung nutzen. Bitte prüfe das und entscheide. Der Link ist 7 Tage gültig.`,
+      en ? 'Review request' : 'Anfrage ansehen', link,
+      en ? 'If you do not know this person, choose "Decline" or ignore this email – the account will then not be activated.' : 'Wenn du die Person nicht kennst, wähle „Ablehnen“ oder ignoriere diese E-Mail – das Konto wird dann nicht freigeschaltet.'),
+    text: (en ? 'Parental consent: ' : 'Zustimmung der Eltern: ') + link
+  };
+}
+
 export function resetMail(user, token, lang = 'de') {
   const link = `${siteUrl()}/?reset=${token}`;
   const en = lang === 'en';

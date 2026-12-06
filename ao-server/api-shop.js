@@ -13,7 +13,7 @@
 //   SHOP_SHIPPING_CENTS (Standard 490), SHOP_FREE_FROM_CENTS (Standard 5000)
 // ─────────────────────────────────────────────────────────────
 import { now, newId, fail, str, bool, oneOf, intParam, rateLimit } from './core.js';
-import { searchRegex } from './model.js';
+import { searchRegex, ageOf, ADULT_AGE } from './model.js';
 import { isOwner } from './api-admin.js';
 
 export const SHOP_CATEGORIES = ['veil', 'abaya', 'jilbab', 'clothing', 'beauty', 'books', 'home', 'other'];
@@ -240,6 +240,8 @@ export function registerShopRoutes(r) {
   r.post('/api/shop/orders', async (ctx) => {
     const { db, user, body } = ctx;
     rateLimit('order:' + user._id, 15, 3600000);
+    const _age = ageOf(user);
+    if (_age != null && _age < ADULT_AGE) fail(403, 'Diese Bestellung ist für dein Konto nicht möglich. Details stehen in den Nutzungsbedingungen.', { code: 'SHOP_ADULT' });
     await sweep(db);
     const c = cfg();
     const method = oneOf(body.method, ['paypal', 'sepa'], null);

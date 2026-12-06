@@ -161,7 +161,11 @@ export async function uniqueUsername(db, name) {
 }
 
 // ── Mindestalter ──
-export const MIN_AGE = Math.max(13, parseInt(process.env.MIN_AGE || '16', 10) || 16);
+export const MIN_AGE = Math.max(13, parseInt(process.env.MIN_AGE || '13', 10) || 13);
+// Unter PARENT_AGE (DSGVO Art. 8: 16 in Deutschland) ist die Zustimmung der Eltern noetig; Shop-Kaeufe erst ab ADULT_AGE
+export const PARENT_AGE = 16;
+export const ADULT_AGE = 18;
+export function ageOf(user) { const r = user && user.birthDate ? parseBirthDate(user.birthDate) : null; return r && !r.error ? r.age : null; }
 
 /** Prueft ein Geburtsdatum (YYYY-MM-DD). Gibt { iso, age } zurueck oder wirft einen Fehler mit Text. */
 export function parseBirthDate(value) {

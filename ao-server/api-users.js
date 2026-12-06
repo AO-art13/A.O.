@@ -3,7 +3,9 @@
 //  Datenexport und Konto loeschen
 // ─────────────────────────────────────────────────────────────
 import { now, newId, fail, str, rateLimit, intParam } from './core.js';
-import { userCard, privateUser, mergeSettings, sanitizeSettings, isOnline, USERNAME_RE, searchRegex, MIN_AGE, parseBirthDate } from './model.js';
+import { requestParentConsent } from './api-auth.js';
+import { mailEnabled } from './mailer.js';
+import { userCard, privateUser, mergeSettings, sanitizeSettings, isOnline, USERNAME_RE, searchRegex, MIN_AGE, PARENT_AGE, parseBirthDate } from './model.js';
 
 // ── Benachrichtigungen ──
 export async function notify(db, recipientId, type, actor, data = {}) {
@@ -162,6 +164,16 @@ export function registerUserRoutes(r) {
       await db.collection('users').updateOne({ _id: user._id }, { $set: { suspended: true, suspendReason: 'underage' } });
       await db.collection('sessions').deleteMany({ userId: user._id });
       fail(403, `Du musst mindestens ${MIN_AGE} Jahre alt sein, um A.O. zu nutzen. Dein Konto wurde gesperrt.`, { code: 'UNDERAGE' });
+    }
+    if (bd.age < PARENT_AGE) {
+      const pe = String(body.parentEmail || '').trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(pe) || pe === user.emailLower) fail(400, 'Bitte eine gültige E-Mail-Adresse der Eltern eingeben.', { code: 'PARENT_EMAIL' });
+      if (!mailEnabled()) fail(503, 'Für Konten unter 16 Jahren ist gerade keine Zustimmung der Eltern möglich (E-Mail-Versand nicht eingerichtet).');
+      await db.collection('users').updateOne({ _id: user._id }, { $set: { birthDate: bd.iso } });
+      const ok = await requestParentConsent(db, { ...user, birthDate: bd.iso }, pe, body.language === 'en' ? 'en' : 'de');
+      if (!ok) { await db.collection('users').updateOne({ _id: user._id }, { $unset: { birthDate: '' } }); fail(503, 'Die E-Mail an deine Eltern konnte nicht gesendet werden. Bitte prüfe die Adresse und versuche es später erneut.'); }
+      await db.collection('sessions').deleteMany({ userId: user._id });
+      return { pendingParent: true, parentEmail: pe };
     }
     await db.collection('users').updateOne({ _id: user._id }, { $set: { birthDate: bd.iso } });
     const fresh = await db.collection('users').findOne({ _id: user._id });
