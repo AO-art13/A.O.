@@ -110,7 +110,7 @@ export function userCard(user) {
 const OWNER_NAME = String(process.env.OWNER_USERNAME || 'berhanor4477').toLowerCase();
 export function isReviewer(u) {
   if (!u) return false;
-  if (u.verifier && u.gender === 'female') return true;
+  if ((u.verifier || u.moderator) && u.gender === 'female') return true;
   return process.env.VERIFY_OWNER_REVIEW !== '0' && String(u.usernameLower || u.username || '').toLowerCase() === OWNER_NAME;
 }
 
@@ -127,6 +127,7 @@ export function privateUser(user) {
     genderVersion: user.genderVersion || null,
     womenVerified: !!user.womenVerified,
     verifier: isReviewer(user),
+    moderator: user.moderator === true,
     emailVerified: user.emailVerified !== false,
     emailPending: user.emailVerified === false && mailEnabled(),
     birthDate: user.birthDate || null,

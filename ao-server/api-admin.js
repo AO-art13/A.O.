@@ -19,6 +19,12 @@ function owner(ctx) {
   if (!isOwner(ctx.user)) fail(403, 'Nur der Betreiber hat Zugriff.');
   return ctx.user;
 }
+// Moderation: Betreiber ODER vom Betreiber ernannte Moderator:innen (Rolle "moderator")
+export const isMod = (u) => !!u && u.moderator === true && !u.suspended;
+function staff(ctx) {
+  if (!isOwner(ctx.user) && !isMod(ctx.user)) fail(403, 'Nur das Moderations-Team hat Zugriff.');
+  return ctx.user;
+}
 
 async function logAction(db, user, action, target, extra = {}) {
   await db.collection('adminlog').insertOne({ _id: newId(), at: now(), by: user._id, action, target, ...extra }).catch(() => {});
@@ -54,10 +60,28 @@ async function purgeUser(ctx, userId) {
 }
 
 export function registerAdminRoutes(r) {
-  r.get('/api/admin/me', async (ctx) => ({ owner: isOwner(ctx.user) }), { auth: true });
+  r.get('/api/admin/me', async (ctx) => ({ owner: isOwner(ctx.user), moderator: isMod(ctx.user) }), { auth: true });
+
+  // Moderator:innen ernennen / entfernen (nur Betreiber)
+  r.get('/api/admin/moderators', async (ctx) => {
+    staff(ctx);
+    const list = await ctx.db.collection('users').find({ moderator: true }).toArray();
+    return { moderators: list.map((u) => ({ ...userCard(u), gender: u.gender || null })) };
+  }, { auth: true });
+  r.post('/api/admin/moderators', async (ctx) => {
+    const me = owner(ctx); const { db, body } = ctx;
+    const uname = String(body.username || '').replace(/^@/, '').trim().toLowerCase();
+    const u = await db.collection('users').findOne({ usernameLower: uname });
+    if (!u) fail(404, 'Nutzer:in nicht gefunden.');
+    if (isOwner(u)) fail(400, 'Das ist der Betreiber.');
+    const on = bool(body.on, true);
+    await db.collection('users').updateOne({ _id: u._id }, { $set: { moderator: on } });
+    await logAction(db, me, on ? 'moderator.add' : 'moderator.remove', u._id, { username: u.username });
+    return { ok: true };
+  }, { auth: true });
 
   r.get('/api/admin/overview', async (ctx) => {
-    owner(ctx); const { db } = ctx;
+    staff(ctx); const { db } = ctx;
     const c = (n, q = {}) => db.collection(n).countDocuments(q);
     const [users, videos, comments, chats, messages, suspended, openReports, underReview] = await Promise.all([
       c('users'), c('videos'), c('comments'), c('chats'), c('messages'), c('users', { suspended: true }), c('reports', { status: 'open' }), c('videos', { underReview: true })
@@ -86,7 +110,7 @@ export function registerAdminRoutes(r) {
   // ── Frauen-Team (Pruefer-Rolle) und Verifizierungs-Verwaltung ──
   // Der Betreiber sieht NIE die Ausweis-/Gesichtsfotos. Er bestimmt nur, welche Frauen pruefen duerfen.
   r.get('/api/admin/verifiers', async (ctx) => {
-    owner(ctx); const { db } = ctx;
+    staff(ctx); const { db } = ctx;
     const list = await db.collection('users').find({ verifier: true }).toArray();
     const pending = await db.collection('verifications').countDocuments({ status: 'pending' });
     return { verifiers: list.map((u) => ({ ...userCard(u), gender: u.gender || null })), pending };
@@ -118,7 +142,7 @@ export function registerAdminRoutes(r) {
 
   // ── Meldungen (Cockpit) ──
   r.get('/api/admin/reports', async (ctx) => {
-    owner(ctx); const { db } = ctx;
+    staff(ctx); const { db } = ctx;
     const rows = await db.collection('reports').find({ status: 'open' }).sort({ createdAt: -1 }).limit(500).toArray();
     const groups = new Map();
     for (const x of rows) {
@@ -141,7 +165,7 @@ export function registerAdminRoutes(r) {
 
   // action: dismiss (Meldung unbegruendet → Beitrag wieder freigeben) | remove (Inhalt entfernen / Nutzer sperren)
   r.post('/api/admin/reports/resolve', async (ctx) => {
-    const me = owner(ctx); const { db, body } = ctx;
+    const me = staff(ctx); const { db, body } = ctx;
     const type = String(body.type || ''), targetId = String(body.targetId || '');
     const action = body.action === 'remove' ? 'remove' : 'dismiss';
     if (!['video', 'comment', 'user'].includes(type)) fail(400, 'Unbekannte Meldungsart.');
@@ -166,7 +190,7 @@ export function registerAdminRoutes(r) {
 
   // ── Nutzer ──
   r.get('/api/admin/users', async (ctx) => {
-    owner(ctx); const { db, query } = ctx;
+    staff(ctx); const { db, query } = ctx;
     const q = String(query.q || '').trim().slice(0, 60);
     const filter = q ? { $or: [{ username: searchRegex(q) }, { name: searchRegex(q) }, { email: searchRegex(q) }] } : {};
     const list = await db.collection('users').find(filter).sort({ createdAt: -1 }).limit(intParam(query.limit, { min: 1, max: 100, fallback: 40 })).toArray();
@@ -174,7 +198,7 @@ export function registerAdminRoutes(r) {
   }, { auth: true });
 
   r.get('/api/admin/users/:id', async (ctx) => {
-    owner(ctx); const { db, params } = ctx;
+    staff(ctx); const { db, params } = ctx;
     const u = await db.collection('users').findOne({ _id: params.id });
     if (!u) fail(404, 'Nutzer nicht gefunden.');
     const ms = await db.collection('memberships').find({ userId: u._id }).toArray();
@@ -189,14 +213,15 @@ export function registerAdminRoutes(r) {
   }, { auth: true });
 
   r.patch('/api/admin/users/:id', async (ctx) => {
-    const me = owner(ctx); const { db, params, body } = ctx;
+    const me = staff(ctx); const { db, params, body } = ctx;
     const u = await db.collection('users').findOne({ _id: params.id });
     if (!u) fail(404, 'Nutzer nicht gefunden.');
+    if (!isOwner(me) && (isOwner(u) || u.moderator)) fail(403, 'Dieses Konto kann nur der Betreiber ändern.');
     const set = {};
     if (body.name !== undefined) set.name = str(body.name, { max: 60, min: 1, field: 'Name' });
     if (body.bio !== undefined) set.bio = str(body.bio, { max: 500, field: 'Bio' });
     if (body.verified !== undefined) set.verified = bool(body.verified, !!u.verified);
-    if (body.gender !== undefined && ['male', 'female', null].includes(body.gender)) set.gender = body.gender;
+    if (isOwner(me) && body.gender !== undefined && ['male', 'female', null].includes(body.gender)) set.gender = body.gender;
     if (body.suspended !== undefined) {
       if (u._id === me._id) fail(400, 'Du kannst dich nicht selbst sperren.');
       set.suspended = bool(body.suspended, false);
@@ -219,7 +244,7 @@ export function registerAdminRoutes(r) {
 
   // ── Beitraege & Kommentare ──
   r.get('/api/admin/videos', async (ctx) => {
-    owner(ctx); const { db, query } = ctx;
+    staff(ctx); const { db, query } = ctx;
     const q = String(query.q || '').trim().slice(0, 60);
     const list = await db.collection('videos').find(q ? { title: searchRegex(q) } : {}).sort({ createdAt: -1 }).limit(60).toArray();
     const authors = await db.collection('users').find({ _id: { $in: [...new Set(list.map((v) => v.authorId))] } }).toArray();
@@ -228,7 +253,7 @@ export function registerAdminRoutes(r) {
   }, { auth: true });
 
   r.patch('/api/admin/videos/:id', async (ctx) => {
-    const me = owner(ctx); const { db, params, body } = ctx;
+    const me = staff(ctx); const { db, params, body } = ctx;
     const set = {};
     if (body.title !== undefined) set.title = str(body.title, { max: 120, min: 1, field: 'Titel' });
     if (body.visibility !== undefined && ['public', 'unlisted', 'private'].includes(body.visibility)) set.visibility = body.visibility;
@@ -238,7 +263,7 @@ export function registerAdminRoutes(r) {
   }, { auth: true });
 
   r.delete('/api/admin/videos/:id', async (ctx) => {
-    const me = owner(ctx); const { db, storage, params } = ctx;
+    const me = staff(ctx); const { db, storage, params } = ctx;
     const v = await db.collection('videos').findOne({ _id: params.id });
     if (!v) fail(404, 'Beitrag nicht gefunden.');
     try { await storage.destroy(v.mediaPublicId, v.resourceType); if (v.thumbnailPublicId) await storage.destroy(v.thumbnailPublicId, 'image'); } catch {}
@@ -248,7 +273,7 @@ export function registerAdminRoutes(r) {
   }, { auth: true });
 
   r.get('/api/admin/videos/:id/comments', async (ctx) => {
-    owner(ctx); const { db, params } = ctx;
+    staff(ctx); const { db, params } = ctx;
     const list = await db.collection('comments').find({ videoId: params.id }).sort({ createdAt: -1 }).limit(100).toArray();
     const us = await db.collection('users').find({ _id: { $in: [...new Set(list.map((c) => c.userId))] } }).toArray();
     const um = new Map(us.map((x) => [x._id, x]));
@@ -256,7 +281,7 @@ export function registerAdminRoutes(r) {
   }, { auth: true });
 
   r.delete('/api/admin/comments/:id', async (ctx) => {
-    const me = owner(ctx);
+    const me = staff(ctx);
     await ctx.db.collection('comments').deleteOne({ _id: ctx.params.id });
     await logAction(ctx.db, me, 'comment.delete', ctx.params.id);
     return { ok: true };
@@ -264,7 +289,7 @@ export function registerAdminRoutes(r) {
 
   // ── Gruppen & Chats ──
   r.get('/api/admin/groups', async (ctx) => {
-    owner(ctx); const { db } = ctx;
+    staff(ctx); const { db } = ctx;
     const chats = await db.collection('chats').find({ type: 'group' }).sort({ lastMessageAt: -1 }).toArray();
     const out = [];
     for (const c of chats) out.push({ id: c._id, name: c.name, icon: c.icon, system: !!c.system, isPublic: !!c.isPublic, members: await db.collection('memberships').countDocuments({ chatId: c._id }) });
@@ -272,7 +297,7 @@ export function registerAdminRoutes(r) {
   }, { auth: true });
 
   r.get('/api/admin/groups/:id', async (ctx) => {
-    owner(ctx); const { db, params } = ctx;
+    staff(ctx); const { db, params } = ctx;
     const chat = await db.collection('chats').findOne({ _id: params.id });
     if (!chat) fail(404, 'Chat nicht gefunden.');
     const ms = await db.collection('memberships').find({ chatId: chat._id }).sort({ joinedAt: 1 }).toArray();
@@ -285,7 +310,7 @@ export function registerAdminRoutes(r) {
   }, { auth: true });
 
   r.patch('/api/admin/groups/:id', async (ctx) => {
-    const me = owner(ctx); const { db, params, body } = ctx;
+    const me = staff(ctx); const { db, params, body } = ctx;
     const set = {};
     if (body.name !== undefined) set.name = str(body.name, { max: 60, min: 2, field: 'Name' });
     if (body.description !== undefined) set.description = str(body.description, { max: 300, field: 'Beschreibung' });
@@ -310,7 +335,7 @@ export function registerAdminRoutes(r) {
 
   // Mitglied hinzufuegen oder verschieben (from -> to)
   r.post('/api/admin/groups/:id/members', async (ctx) => {
-    const me = owner(ctx); const { db, params, body } = ctx;
+    const me = staff(ctx); const { db, params, body } = ctx;
     const chat = await db.collection('chats').findOne({ _id: params.id, type: 'group' });
     if (!chat) fail(404, 'Gruppe nicht gefunden.');
     const u = await db.collection('users').findOne({ _id: String(body.userId || '') }, { projection: { _id: 1 } });
@@ -327,7 +352,7 @@ export function registerAdminRoutes(r) {
   }, { auth: true });
 
   r.delete('/api/admin/groups/:id/members/:userId', async (ctx) => {
-    const me = owner(ctx); const { db, params } = ctx;
+    const me = staff(ctx); const { db, params } = ctx;
     if (params.id === 'main') fail(400, 'Aus der Hauptgruppe wird nicht entfernt.');
     await db.collection('memberships').deleteOne({ chatId: params.id, userId: params.userId });
     await logAction(db, me, 'member.remove', params.userId, { chat: params.id });
@@ -352,7 +377,7 @@ export function registerAdminRoutes(r) {
   }, { auth: true });
 
   r.get('/api/admin/log', async (ctx) => {
-    owner(ctx);
+    staff(ctx);
     const list = await ctx.db.collection('adminlog').find({}).sort({ at: -1 }).limit(60).toArray();
     return { log: list.map((l) => ({ at: l.at, action: l.action, target: l.target, extra: l.fields || l.username || l.title || l.name || '' })) };
   }, { auth: true });
