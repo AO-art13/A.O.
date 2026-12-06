@@ -3,7 +3,7 @@
 //  Umgebungsvariablen auf Render:
 //    RESEND_API_KEY   (oder BREVO_API_KEY)   Schluessel des E-Mail-Dienstes
 //    MAIL_FROM        Absender, z. B.  A.O. <noreply@deine-domain.de>
-//    SITE_URL         Adresse der Webseite, z. B. https://fluffy-truffle-6ded56.netlify.app
+//    SITE_URL         Adresse der Webseite, z. B. https://ao-letsgo.netlify.app
 //  Ohne diese Angaben ist der Versand aus; die Seite laeuft trotzdem normal.
 // ─────────────────────────────────────────────────────────────
 
