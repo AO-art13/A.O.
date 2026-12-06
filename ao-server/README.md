@@ -19,7 +19,7 @@ npm run dev          # Lokal ohne Datenbank: In-Memory + Dateien in ./data/uploa
 | `CLOUDINARY_URL`  | ja      | `cloudinary://API_KEY:API_SECRET@CLOUD_NAME` – Speicher für Videos, Bilder, Nasheeds |
 | `GOOGLE_CLIENT_ID`| nein    | Standard ist die Client-ID der A.O.-Webseite |
 | `JWT_SECRET`      | nein    | Wird sonst einmalig erzeugt und in der Datenbank gespeichert |
-| `SITE_URL`        | für Mails | Adresse der Webseite, z. B. `https://ao-letsgo.netlify.app` (Links in E-Mails) |
+| `SITE_URL`        | für Mails | Adresse der Webseite, z. B. `https://ao-website.netlify.app` (Links in E-Mails) |
 | `RESEND_API_KEY` oder `BREVO_API_KEY` | für Mails | Schlüssel des E-Mail-Dienstes |
 | `MAIL_FROM`       | für Mails | Absender, z. B. `A.O. <noreply@deine-domain.de>` |
 | `MIN_AGE`         | nein    | Mindestalter (Standard 16) |
