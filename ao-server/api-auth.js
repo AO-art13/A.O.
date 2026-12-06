@@ -1,9 +1,38 @@
 // ─────────────────────────────────────────────────────────────
 //  Anmeldung: Google, E-Mail/Passwort, Sitzungen, Passwort
 // ─────────────────────────────────────────────────────────────
+import crypto from 'crypto';
 import { now, newId, fail, signJwt, hashPassword, checkPassword, str, rateLimit } from './core.js';
 import { verifyGoogleIdToken } from './google.js';
-import { defaultSettings, privateUser, uniqueUsername } from './model.js';
+import { defaultSettings, privateUser, uniqueUsername, MIN_AGE, parseBirthDate } from './model.js';
+import { mailEnabled, sendMail, verifyMail, resetMail } from './mailer.js';
+
+const VERIFY_TTL = 48 * 3600 * 1000;
+const RESET_TTL = 3600 * 1000;
+const sha = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
+const mailLang = (body) => (body && body.language === 'en' ? 'en' : 'de');
+
+// Einmal-Links per E-Mail: in der Datenbank steht nur der Hash, nicht der Link selbst
+async function issueToken(db, userId, type, ttlMs) {
+  const raw = crypto.randomBytes(32).toString('hex');
+  await db.collection('mail_tokens').deleteMany({ userId, type });
+  await db.collection('mail_tokens').insertOne({ _id: sha(raw), userId, type, createdAt: now(), expiresAt: new Date(Date.now() + ttlMs).toISOString() });
+  return raw;
+}
+
+async function consumeToken(db, raw, type) {
+  const row = await db.collection('mail_tokens').findOne({ _id: sha(raw), type });
+  if (!row || row.expiresAt < now()) fail(400, 'Dieser Link ist abgelaufen oder ungültig. Bitte fordere einen neuen an.');
+  await db.collection('mail_tokens').deleteOne({ _id: row._id });
+  return row;
+}
+
+async function sendVerification(db, user, lang) {
+  if (!user.email) return false;
+  const token = await issueToken(db, user._id, 'verify', VERIFY_TTL);
+  const m = verifyMail(user, token, lang);
+  return sendMail({ to: user.email, ...m });
+}
 
 const TOKEN_TTL = 90 * 24 * 3600; // 90 Tage
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -49,6 +78,9 @@ async function createUser(db, fields) {
     email: fields.email || '',
     emailLower: (fields.email || '').toLowerCase(),
     googleSub: fields.googleSub || null,
+    emailVerified: fields.emailVerified !== false,
+    birthDate: fields.birthDate || null,
+    termsAcceptedAt: fields.termsAcceptedAt || null,
     passwordHash: fields.passwordHash || null,
     avatarUrl: fields.avatarUrl || '',
     bannerUrl: '',
@@ -79,10 +111,10 @@ export function registerAuthRoutes(r) {
     if (!user && g.email && g.emailVerified) {
       // Bestehendes E-Mail-Konto mit Google verknuepfen
       user = await users.findOne({ emailLower: g.email });
-      if (user) await users.updateOne({ _id: user._id }, { $set: { googleSub: g.sub } });
+      if (user) await users.updateOne({ _id: user._id }, { $set: { googleSub: g.sub, emailVerified: true } });
     }
     if (!user) {
-      user = await createUser(db, { name: g.name || g.email.split('@')[0], email: g.email, googleSub: g.sub, avatarUrl: g.picture });
+      user = await createUser(db, { name: g.name || g.email.split('@')[0], email: g.email, googleSub: g.sub, avatarUrl: g.picture, emailVerified: !!g.emailVerified, termsAcceptedAt: now() });
     } else {
       await joinMainGroup(db, user._id);
       user = await users.findOne({ _id: user._id });
@@ -98,8 +130,21 @@ export function registerAuthRoutes(r) {
     if (!EMAIL_RE.test(email)) fail(400, 'Bitte eine gueltige E-Mail-Adresse eingeben.');
     const password = str(body.password, { max: 200, min: 8, field: 'Passwort', trim: false });
     const name = str(body.name || email.split('@')[0], { max: 60, min: 1, field: 'Name' });
+    if (body.acceptTerms !== true) fail(400, 'Bitte akzeptiere die Nutzungsbedingungen und die Datenschutzerklärung.');
+    const bd = parseBirthDate(body.birthDate);
+    if (bd.error) fail(400, bd.error);
+    if (bd.age < MIN_AGE) fail(403, `Du musst mindestens ${MIN_AGE} Jahre alt sein, um A.O. zu nutzen.`, { code: 'UNDERAGE' });
     if (await db.collection('users').findOne({ emailLower: email })) fail(409, 'Fuer diese E-Mail gibt es bereits ein Konto. Bitte anmelden.');
-    const user = await createUser(db, { name, email, passwordHash: hashPassword(password) });
+    const user = await createUser(db, { name, email, passwordHash: hashPassword(password), emailVerified: false, birthDate: bd.iso, termsAcceptedAt: now() });
+    if (mailEnabled()) {
+      const sent = await sendVerification(db, user, mailLang(body)).catch(() => false);
+      if (!sent) {
+        // Der E-Mail-Dienst streikt (z. B. falscher Schluessel, Absender-Domain nicht freigeschaltet): niemanden aussperren
+        console.warn('Bestaetigungsmail konnte nicht gesendet werden – Konto wird ohne Bestaetigung freigeschaltet:', user.emailLower);
+        await db.collection('users').updateOne({ _id: user._id }, { $set: { emailVerified: true } });
+        user.emailVerified = true;
+      }
+    }
     return createSession(ctx, user);
   });
 
@@ -116,6 +161,54 @@ export function registerAuthRoutes(r) {
     await joinMainGroup(db, user._id);
     return createSession(ctx, user);
   });
+
+  // Oeffentliche Angaben fuer die Anmeldemasken
+  r.get('/api/auth/config', async () => ({ mail: mailEnabled(), minAge: MIN_AGE }));
+
+  // Passwort vergessen: schickt immer dieselbe Antwort (verraet nicht, ob die Adresse existiert)
+  r.post('/api/auth/forgot', async (ctx) => {
+    const { db, body, ip } = ctx;
+    rateLimit('forgot-ip:' + ip, 10, 600000);
+    const email = str(body.email, { max: 120, min: 3, field: 'E-Mail' }).toLowerCase();
+    if (!EMAIL_RE.test(email)) fail(400, 'Bitte eine gueltige E-Mail-Adresse eingeben.');
+    if (!mailEnabled()) fail(503, 'Der E-Mail-Versand ist noch nicht eingerichtet. Bitte wende dich an den Support.');
+    rateLimit('forgot:' + email, 3, 3600000);
+    const user = await db.collection('users').findOne({ emailLower: email });
+    if (user && !user.suspended) {
+      const token = await issueToken(db, user._id, 'reset', RESET_TTL);
+      await sendMail({ to: user.email, ...resetMail(user, token, mailLang(body)) });
+    }
+    return { ok: true };
+  });
+
+  r.post('/api/auth/reset', async (ctx) => {
+    const { db, body, ip } = ctx;
+    rateLimit('reset-ip:' + ip, 15, 600000);
+    const password = str(body.password, { max: 200, min: 8, field: 'Passwort', trim: false });
+    const row = await consumeToken(db, body.token, 'reset');
+    // Wer den Link aus dem Postfach nutzt, hat die Adresse bewiesen
+    await db.collection('users').updateOne({ _id: row.userId }, { $set: { passwordHash: hashPassword(password), emailVerified: true } });
+    await db.collection('sessions').deleteMany({ userId: row.userId });
+    return { ok: true };
+  });
+
+  r.post('/api/auth/verify-email', async (ctx) => {
+    const { db, body, ip } = ctx;
+    rateLimit('verify-ip:' + ip, 20, 600000);
+    const row = await consumeToken(db, body.token, 'verify');
+    await db.collection('users').updateOne({ _id: row.userId }, { $set: { emailVerified: true } });
+    return { ok: true };
+  });
+
+  r.post('/api/auth/resend-verification', async (ctx) => {
+    const { db, user, body } = ctx;
+    if (user.emailVerified !== false) return { ok: true, already: true };
+    if (!mailEnabled()) fail(503, 'Der E-Mail-Versand ist noch nicht eingerichtet. Bitte wende dich an den Support.');
+    rateLimit('rv:' + user._id, 3, 3600000);
+    const sent = await sendVerification(db, user, mailLang(body));
+    if (!sent) fail(502, 'Die E-Mail konnte nicht gesendet werden. Bitte versuche es später erneut.');
+    return { ok: true };
+  }, { auth: true });
 
   r.get('/api/auth/me', async (ctx) => ({ user: privateUser(ctx.user) }), { auth: true });
 

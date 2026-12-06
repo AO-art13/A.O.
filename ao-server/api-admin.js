@@ -4,7 +4,10 @@
 //  Owner ist. Das Widget im Browser ist nur Komfort, keine Sicherheit.
 //  Owner-Benutzername ueberschreibbar mit der Umgebungsvariable OWNER_USERNAME.
 // ─────────────────────────────────────────────────────────────
+import zlib from 'zlib';
 import { now, newId, fail, str, bool, intParam } from './core.js';
+import { corsHeaders } from './core.js';
+import { streamBackup } from './backup.js';
 import { userCard, searchRegex } from './model.js';
 import { removeFromWomenChats } from './api-verify.js';
 
@@ -60,7 +63,24 @@ export function registerAdminRoutes(r) {
       c('users'), c('videos'), c('comments'), c('chats'), c('messages'), c('users', { suspended: true }), c('reports', { status: 'open' }), c('videos', { underReview: true })
     ]);
     const recent = await db.collection('users').find({}).sort({ createdAt: -1 }).limit(8).toArray();
-    return { counts: { users, videos, comments, chats, messages, suspended, openReports, underReview }, recentUsers: recent.map(userCard) };
+    const bk = await db.collection('meta').findOne({ _id: 'backup' });
+    return { counts: { users, videos, comments, chats, messages, suspended, openReports, underReview }, recentUsers: recent.map(userCard), lastBackupAt: bk ? bk.at : null, dbKind: ctx.config.dbKind || '' };
+  }, { auth: true });
+
+  // Datensicherung herunterladen (gepackte Textdatei, nur Betreiber)
+  r.get('/api/admin/backup', async (ctx) => {
+    const me = owner(ctx);
+    const { db, res } = ctx;
+    const name = `ao-backup-${new Date().toISOString().slice(0, 10)}.ndjson.gz`;
+    res.writeHead(200, { ...corsHeaders(), 'Content-Type': 'application/gzip', 'Content-Disposition': `attachment; filename="${name}"`, 'Cache-Control': 'no-store' });
+    const gz = zlib.createGzip();
+    gz.pipe(res);
+    try {
+      const rows = await streamBackup(db, gz);
+      await db.collection('meta').updateOne({ _id: 'backup' }, { $set: { at: now(), rows } }, { upsert: true });
+      await logAction(db, me, 'backup.download', String(rows));
+    } catch (e) { console.error('Backup fehlgeschlagen:', e); }
+    gz.end();
   }, { auth: true });
 
   // ── Frauen-Team (Pruefer-Rolle) und Verifizierungs-Verwaltung ──

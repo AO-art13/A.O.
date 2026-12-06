@@ -23,11 +23,18 @@ import { registerAdminRoutes } from './api-admin.js';
 import { registerShopRoutes } from './api-shop.js';
 import { registerReportRoutes } from './api-reports.js';
 import { registerVerifyRoutes } from './api-verify.js';
+import { mailEnabled, debugOutbox } from './mailer.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const env = process.env;
 const PORT = parseInt(env.PORT || '8080', 10);
 const MONGO_URI = env.MONGO_URI || env.MONGODB_URI || env.MONGO_URL || env.MONGO || env.DATABASE_URL || '';
+
+// Aktionen, die auch ohne bestaetigte E-Mail-Adresse erlaubt sind
+const UNVERIFIED_OK = [
+  /^\/api\/auth\//, /^\/api\/users\/me(\/settings|\/birthdate)?\/?$/, /^\/api\/notifications\/read\/?$/,
+  /^\/api\/videos\/[^/]+\/(view|ad-view)\/?$/, /^\/api\/chats\/[^/]+\/state\/?$/, /^\/api\/reports\/?$/, /^\/api\/me\/history\/?$/
+];
 
 const config = {
   googleClientId: env.GOOGLE_CLIENT_ID || '39886214336-k1vqu4of00726fb21qbubf73vke2siff.apps.googleusercontent.com',
@@ -50,7 +57,7 @@ async function connectDatabase() {
 
 async function createIndexes(db) {
   const idx = [
-    ['users', { usernameLower: 1 }], ['users', { emailLower: 1 }], ['users', { googleSub: 1 }],
+    ['mail_tokens', { userId: 1 }], ['users', { usernameLower: 1 }], ['users', { emailLower: 1 }], ['users', { googleSub: 1 }],
     ['sessions', { userId: 1 }], ['products', { active: 1, createdAt: -1 }], ['reports', { status: 1, type: 1, targetId: 1 }], ['orders', { userId: 1, createdAt: -1 }], ['orders', { status: 1, expiresAt: 1 }],
     ['videos', { visibility: 1, createdAt: -1 }], ['videos', { authorId: 1, createdAt: -1 }], ['videos', { kind: 1, views: -1 }],
     ['comments', { videoId: 1, createdAt: -1 }], ['reactions', { userId: 1, value: 1 }], ['views', { userId: 1, lastAt: -1 }],
@@ -79,6 +86,7 @@ async function main() {
   const { db, kind: dbKind } = await connectDatabase();
   if (dbKind === 'mongo') await createIndexes(db);
   config.jwtSecret = await loadJwtSecret(db);
+  config.dbKind = dbKind;
   await ensureSystemGroups(db);
 
   const storage = createStorage({
@@ -89,7 +97,8 @@ async function main() {
   console.log('Datei-Speicher:', storage.provider);
 
   const router = new Router();
-  router.get('/api/health', async () => ({ ok: true, db: dbKind, storage: storage.provider, time: now() }));
+  router.get('/api/health', async () => ({ ok: true, db: dbKind, storage: storage.provider, mail: mailEnabled(), time: now() }));
+  if (env.MAIL_DEBUG === '1') router.get('/api/dev/mails', async () => ({ mails: debugOutbox }));
   registerAuthRoutes(router);
   registerUserRoutes(router);
   registerVideoRoutes(router);
@@ -162,6 +171,12 @@ async function main() {
 
       const { user, session } = await authenticate(req);
       if (found.route.opts.auth && !user) { sendJson(res, 401, { message: 'Bitte melde dich an.', code: 'AUTH_REQUIRED' }); return; }
+
+      // Unbestaetigte E-Mail-Konten duerfen lesen, aber nichts veroeffentlichen, bis die Adresse bestaetigt ist
+      if (user && user.emailVerified === false && mailEnabled() && !['GET', 'HEAD'].includes(req.method) && !UNVERIFIED_OK.some((re) => re.test(pathname))) {
+        sendJson(res, 403, { message: 'Bitte bestätige zuerst deine E-Mail-Adresse (Link in der E-Mail, die wir dir geschickt haben).', code: 'EMAIL_UNVERIFIED' });
+        return;
+      }
 
       const ctx = {
         req, res, db, storage, config, user: user || null, session: session || null,

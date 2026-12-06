@@ -2,6 +2,7 @@
 //  Datenmodell: Standard-Einstellungen, Ausgabeformate, Hilfen
 // ─────────────────────────────────────────────────────────────
 import { escapeRegex, oneOf, bool, intParam } from './core.js';
+import { mailEnabled } from './mailer.js';
 
 export const CATEGORIES = ['Islam', 'Christentum', 'Judentum', 'Sport', 'Entertainment', 'Gaming', 'Kochen', 'Natur',
   'Nasheed', 'Technik', 'Reisen', 'Tiere', 'Fitness', 'News', 'Kunst', 'Community', 'Sudan', 'Hilfsprojekte',
@@ -126,6 +127,9 @@ export function privateUser(user) {
     genderVersion: user.genderVersion || null,
     womenVerified: !!user.womenVerified,
     verifier: isReviewer(user),
+    emailVerified: user.emailVerified !== false,
+    emailPending: user.emailVerified === false && mailEnabled(),
+    birthDate: user.birthDate || null,
     hasPassword: !!user.passwordHash,
     googleLinked: !!user.googleSub,
     createdAt: user.createdAt,
@@ -153,6 +157,24 @@ export async function uniqueUsername(db, name) {
     candidate = base + Math.floor(100 + Math.random() * 9900);
   }
   return base + Date.now().toString(36);
+}
+
+// ── Mindestalter ──
+export const MIN_AGE = Math.max(13, parseInt(process.env.MIN_AGE || '16', 10) || 16);
+
+/** Prueft ein Geburtsdatum (YYYY-MM-DD). Gibt { iso, age } zurueck oder wirft einen Fehler mit Text. */
+export function parseBirthDate(value) {
+  const v = String(value || '').trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+  if (!m) return { error: 'Bitte ein gültiges Geburtsdatum angeben.' };
+  const y = +m[1], mo = +m[2], d = +m[3];
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return { error: 'Bitte ein gültiges Geburtsdatum angeben.' };
+  const t = new Date();
+  let age = t.getUTCFullYear() - y;
+  if (t.getUTCMonth() + 1 < mo || (t.getUTCMonth() + 1 === mo && t.getUTCDate() < d)) age--;
+  if (age < 0 || y < 1900) return { error: 'Bitte ein gültiges Geburtsdatum angeben.' };
+  return { iso: v, age };
 }
 
 export const USERNAME_RE = /^[a-zA-Z0-9_.]{3,24}$/;

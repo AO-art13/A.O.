@@ -3,7 +3,7 @@
 //  Datenexport und Konto loeschen
 // ─────────────────────────────────────────────────────────────
 import { now, newId, fail, str, rateLimit, intParam } from './core.js';
-import { userCard, privateUser, mergeSettings, sanitizeSettings, isOnline, USERNAME_RE, searchRegex } from './model.js';
+import { userCard, privateUser, mergeSettings, sanitizeSettings, isOnline, USERNAME_RE, searchRegex, MIN_AGE, parseBirthDate } from './model.js';
 
 // ── Benachrichtigungen ──
 export async function notify(db, recipientId, type, actor, data = {}) {
@@ -151,6 +151,23 @@ export function registerUserRoutes(r) {
     return { user: privateUser(fresh) };
   }, { auth: true });
 
+  // Geburtsdatum nachtragen (Google-Konten und aeltere Konten) – nur einmal moeglich
+  r.put('/api/users/me/birthdate', async (ctx) => {
+    const { db, user, body } = ctx;
+    rateLimit('bd:' + user._id, 10, 3600000);
+    if (user.birthDate) fail(403, 'Das Geburtsdatum kann nicht mehr geändert werden.');
+    const bd = parseBirthDate(body.birthDate);
+    if (bd.error) fail(400, bd.error);
+    if (bd.age < MIN_AGE) {
+      await db.collection('users').updateOne({ _id: user._id }, { $set: { suspended: true, suspendReason: 'underage' } });
+      await db.collection('sessions').deleteMany({ userId: user._id });
+      fail(403, `Du musst mindestens ${MIN_AGE} Jahre alt sein, um A.O. zu nutzen. Dein Konto wurde gesperrt.`, { code: 'UNDERAGE' });
+    }
+    await db.collection('users').updateOne({ _id: user._id }, { $set: { birthDate: bd.iso } });
+    const fresh = await db.collection('users').findOne({ _id: user._id });
+    return { user: privateUser(fresh) };
+  }, { auth: true });
+
   r.put('/api/users/me/settings', async (ctx) => {
     const settings = sanitizeSettings(ctx.body.settings || {}, mergeSettings(ctx.user.settings));
     await ctx.db.collection('users').updateOne({ _id: ctx.user._id }, { $set: { settings } });
@@ -270,27 +287,49 @@ export function registerUserRoutes(r) {
     return { ok: true };
   }, { auth: true });
 
-  // Datenexport (DSGVO-Auskunft)
+  // Datenexport (DSGVO Art. 15 und 20): alle Daten, die zu deinem Konto gehoeren
   r.get('/api/me/export', async (ctx) => {
     const { db, user } = ctx;
     rateLimit('export:' + user._id, 5, 600000);
-    const [videos, comments, follows, followers, memberships, messages] = await Promise.all([
-      db.collection('videos').find({ authorId: user._id }).toArray(),
-      db.collection('comments').find({ userId: user._id }).toArray(),
-      db.collection('follows').find({ followerId: user._id }).toArray(),
-      db.collection('follows').find({ followingId: user._id }).toArray(),
-      db.collection('memberships').find({ userId: user._id }).toArray(),
-      db.collection('messages').find({ senderId: user._id }).sort({ createdAt: 1 }).limit(5000).toArray()
+    const uid = user._id;
+    const lim = (c, q, sort = { createdAt: 1 }, n = 10000) => db.collection(c).find(q).sort(sort).limit(n).toArray();
+    const [videos, comments, follows, followers, memberships, messages, reactions, views, blocks, notifs, sessions, reports, orders, wish] = await Promise.all([
+      lim('videos', { authorId: uid }),
+      lim('comments', { userId: uid }),
+      lim('follows', { followerId: uid }),
+      lim('follows', { followingId: uid }),
+      lim('memberships', { userId: uid }),
+      lim('messages', { senderId: uid }, { createdAt: 1 }, 20000),
+      lim('reactions', { userId: uid }),
+      lim('views', { userId: uid }, { lastAt: -1 }, 2000),
+      lim('blocks', { blockerId: uid }),
+      lim('notifications', { userId: uid }, { createdAt: -1 }, 500),
+      lim('sessions', { userId: uid }, { lastSeenAt: -1 }, 100),
+      lim('reports', { reporterId: uid }),
+      lim('orders', { userId: uid }),
+      db.collection('wishlists').find({ _id: uid }).toArray()
     ]);
+    const acc = privateUser(user);
+    const verif = await db.collection('verifications').findOne({ _id: uid }, { projection: { _id: 1, status: 1, createdAt: 1, decidedAt: 1 } });
     return {
       exportedAt: now(),
-      account: privateUser(user),
+      hinweis: 'Auskunft nach Art. 15 und 20 DSGVO. Gespeicherte Ausweis- und Gesichtsfotos der Frauen-Verifizierung werden nach der Entscheidung gelöscht und sind deshalb nicht enthalten.',
+      account: { ...acc, termsAcceptedAt: user.termsAcceptedAt || null, lastSeenAt: user.lastSeenAt || null },
+      verification: verif ? { status: verif.status || 'open', createdAt: verif.createdAt || null, decidedAt: verif.decidedAt || null } : null,
       videos: videos.map((v) => ({ id: v._id, kind: v.kind, title: v.title, description: v.description, category: v.category, tags: v.tags, visibility: v.visibility, url: v.mediaUrl, views: v.views, adViews: v.adViews, createdAt: v.createdAt })),
-      comments: comments.map((c) => ({ videoId: c.videoId, text: c.text, createdAt: c.createdAt })),
+      comments: comments.map((c) => ({ videoId: c.videoId, text: c.text, section: c.section || 'main', createdAt: c.createdAt })),
+      reactions: reactions.map((x) => ({ videoId: x.videoId, value: x.value })),
+      history: views.map((x) => ({ videoId: x.videoId, lastAt: x.lastAt })),
       following: follows.map((f) => f.followingId),
       followers: followers.map((f) => f.followerId),
-      chats: memberships.map((m) => m.chatId),
-      messages: messages.filter((m) => !m.deletedForAll).map((m) => ({ chatId: m.chatId, text: m.text, createdAt: m.createdAt }))
+      blocked: blocks.map((b) => b.blockedId),
+      chats: memberships.map((m) => ({ chatId: m.chatId, role: m.role, joinedAt: m.joinedAt })),
+      messages: messages.filter((m) => !m.deletedForAll).map((m) => ({ chatId: m.chatId, text: m.text, createdAt: m.createdAt })),
+      notifications: notifs.map((n) => ({ type: n.type, createdAt: n.createdAt, read: !!n.read })),
+      sessions: sessions.map((s2) => ({ device: s2.device, createdAt: s2.createdAt, lastSeenAt: s2.lastSeenAt })),
+      reportsFiled: reports.map((x) => ({ type: x.type, reason: x.reason, createdAt: x.createdAt })),
+      orders,
+      wishlist: wish
     };
   }, { auth: true });
 
@@ -326,7 +365,11 @@ export function registerUserRoutes(r) {
       db.collection('messages').updateMany({ senderId: user._id }, { $set: { deletedForAll: true, text: '' } }),
       db.collection('notifications').deleteMany({ $or: [{ userId: user._id }, { actorId: user._id }] }),
       db.collection('sessions').deleteMany({ userId: user._id }),
-      db.collection('chats').updateMany({ ownerId: user._id }, { $set: { ownerId: null } })
+      db.collection('chats').updateMany({ ownerId: user._id }, { $set: { ownerId: null } }),
+      db.collection('mail_tokens').deleteMany({ userId: user._id }),
+      db.collection('carts').deleteMany({ _id: user._id }),
+      db.collection('wishlists').deleteMany({ _id: user._id }),
+      db.collection('verifications').deleteMany({ _id: user._id })
     ]);
     await db.collection('users').deleteOne({ _id: user._id });
     return { ok: true };
