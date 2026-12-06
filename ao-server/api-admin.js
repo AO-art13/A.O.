@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────
-//  Owner-Kontrollzentrum: nur fuer den Betreiber (@berhanor4477).
+//  Owner-Kontrollzentrum: nur fuer den Betreiber (@berhanor).
 //  Jede Route prueft SERVERSEITIG, ob der angemeldete Nutzer der
 //  Owner ist. Das Widget im Browser ist nur Komfort, keine Sicherheit.
 //  Owner-Benutzername ueberschreibbar mit der Umgebungsvariable OWNER_USERNAME.
@@ -11,7 +11,7 @@ import { streamBackup } from './backup.js';
 import { userCard, searchRegex } from './model.js';
 import { removeFromWomenChats } from './api-verify.js';
 
-const OWNER = String(process.env.OWNER_USERNAME || 'berhanor4477').toLowerCase();
+const OWNER = String(process.env.OWNER_USERNAME || 'berhanor').toLowerCase();
 const OWNER_ID = process.env.OWNER_ID || '';   // optional: zusaetzlich an die feste Konto-ID binden
 export const isOwner = (u) => !!u && String(u.usernameLower || u.username || '').toLowerCase() === OWNER && (!OWNER_ID || u._id === OWNER_ID);
 

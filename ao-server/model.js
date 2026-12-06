@@ -106,8 +106,8 @@ export function userCard(user) {
 }
 
 // Pruefende fuer die Frauen-Verifizierung: Frauen mit Pruef-Rolle.
-// TESTPHASE: Der Betreiber (@berhanor4477) darf zusaetzlich selbst pruefen, solange VERIFY_OWNER_REVIEW nicht auf "0" steht.
-const OWNER_NAME = String(process.env.OWNER_USERNAME || 'berhanor4477').toLowerCase();
+// TESTPHASE: Der Betreiber (@berhanor) darf zusaetzlich selbst pruefen, solange VERIFY_OWNER_REVIEW nicht auf "0" steht.
+const OWNER_NAME = String(process.env.OWNER_USERNAME || 'berhanor').toLowerCase();
 export function isReviewer(u) {
   if (!u) return false;
   if ((u.verifier || u.moderator) && u.gender === 'female') return true;

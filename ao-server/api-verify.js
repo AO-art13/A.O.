@@ -102,7 +102,7 @@ export function registerVerifyRoutes(r) {
     if (doc.status === 'pending') return stateOut(user, doc);
     await db.collection('verifications').updateOne({ _id: user._id }, { $set: { status: 'pending', submittedAt: now(), updatedAt: now(), consentAt: now() } });
     // Glocken-Meldung an alle Pruefenden (ohne Inhalt der Fotos)
-    const all = await db.collection('users').find({ $or: [{ verifier: true }, { moderator: true }, { usernameLower: String(process.env.OWNER_USERNAME || 'berhanor4477').toLowerCase() }] }).toArray();
+    const all = await db.collection('users').find({ $or: [{ verifier: true }, { moderator: true }, { usernameLower: String(process.env.OWNER_USERNAME || 'berhanor').toLowerCase() }] }).toArray();
     for (const rv of all) if (rv._id !== user._id && isReviewer(rv)) await notify(db, rv._id, 'verify', user, { text: 'Neuer Verifizierungs-Antrag von ' + user.name, link: '#/women' }).catch(() => {});
     return stateOut(user, { ...doc, status: 'pending' });
   }, { auth: true });
