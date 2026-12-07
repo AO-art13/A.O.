@@ -416,6 +416,18 @@ export function registerVideoRoutes(r) {
       await db.collection('videos').updateOne({ _id: v._id }, { $inc: { commentsCount: 1 } });
       await notify(db, v.authorId, 'comment', user, { videoId: v._id, title: v.title, text: text.slice(0, 120) });
     }
+    // @-Markierungen: markierte Personen werden benachrichtigt (Frauen-Bereich nur verifizierte Frauen)
+    try {
+      const names = [...new Set([...text.matchAll(/(?:^|[\s(])@([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*)/g)].map((m) => m[1].toLowerCase()).filter((n) => n.length >= 3 && n.length <= 24))].slice(0, 5);
+      if (names.length) {
+        const tagged = await db.collection('users').find({ usernameLower: { $in: names } }, { projection: { _id: 1, womenVerified: 1 } }).toArray();
+        for (const u of tagged) {
+          if (u._id === user._id || (u._id === v.authorId && !women)) continue;   // Autor bekommt schon die Kommentar-Meldung
+          if (women && !u.womenVerified) continue;
+          await notify(db, u._id, 'mention', user, { videoId: v._id, title: v.title, text: text.slice(0, 120) }).catch(() => {});
+        }
+      }
+    } catch { /* Markierung ist nur Zusatz */ }
     return { section: women ? 'women' : 'main', comment: { id: c._id, text, createdAt: c.createdAt, likes: 0, liked: false, canDelete: true, author: userCard(user), isCreator: user._id === v.authorId } };
   }, { auth: true });
 
