@@ -26,6 +26,7 @@ export function defaultSettings() {
       sound: true,
       followers: true,
       comments: true,
+      mentions: true,
       likes: true,
       messages: true,
       groups: true
@@ -64,7 +65,7 @@ export function sanitizeSettings(input, current) {
   s.privacy.messagePermission = oneOf(p.messagePermission, ['everyone', 'followers', 'none'], s.privacy.messagePermission);
   ['showOnline', 'readReceipts', 'showInSearch', 'showLikes', 'saveHistory'].forEach((k) => { s.privacy[k] = bool(p[k], s.privacy[k]); });
 
-  ['browser', 'sound', 'followers', 'comments', 'likes', 'messages', 'groups'].forEach((k) => { s.notifications[k] = bool(n[k], s.notifications[k]); });
+  ['browser', 'sound', 'followers', 'comments', 'mentions', 'likes', 'messages', 'groups'].forEach((k) => { s.notifications[k] = bool(n[k], s.notifications[k]); });
 
   s.playback.autoplay = bool(pb.autoplay, s.playback.autoplay);
   if (pb.volume !== undefined) s.playback.volume = intParam(pb.volume, { min: 0, max: 100, fallback: s.playback.volume });

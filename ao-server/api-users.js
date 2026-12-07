@@ -15,7 +15,7 @@ export async function notify(db, recipientId, type, actor, data = {}) {
   if (!recipient) return;
   if (actor && (recipient.blockedIds || []).includes(actor._id)) return;
   const s = mergeSettings(recipient.settings).notifications;
-  const allowed = { follow: s.followers, comment: s.comments, mention: s.comments, like: s.likes }[type];
+  const allowed = { follow: s.followers, comment: s.comments, mention: s.mentions, like: s.likes }[type];
   if (allowed === false) return;
   await db.collection('notifications').insertOne({
     _id: newId(), userId: recipientId, type, actorId: actor ? actor._id : null, data, read: false, createdAt: now()
