@@ -389,7 +389,7 @@ export function registerVideoRoutes(r) {
       const list = await db.collection('comments').find({ videoId: v._id, ...q }).sort({ createdAt: -1 }).limit(200).toArray();
       const map = await loadUsersMap(db, list.map((c) => c.userId));
       return list.filter((c) => !blocked.has(c.userId)).map((c) => ({
-        id: c._id, text: c.text, createdAt: c.createdAt, likes: (c.likedBy || []).length,
+        id: c._id, parentId: c.parentId || null, text: c.text, createdAt: c.createdAt, likes: (c.likedBy || []).length,
         liked: !!user && (c.likedBy || []).includes(user._id),
         canDelete: !!user && (user._id === c.userId || (user._id === v.authorId && (!c.section || seesWomen))),
         author: userCard(map.get(c.userId)), isCreator: c.userId === v.authorId
@@ -410,7 +410,13 @@ export function registerVideoRoutes(r) {
     const text = str(body.text, { max: 1000, min: 1, field: 'Kommentar' });
     // Verifizierte Frauen schreiben ausschliesslich in den Frauen-Bereich, alle anderen in den normalen
     const women = !!user.womenVerified;
-    const c = { _id: newId(), videoId: v._id, userId: user._id, text, likedBy: [], createdAt: now(), ...(women ? { section: 'women' } : {}) };
+    // Antwort: gehoert als Unterpunkt zum obersten Kommentar (nur eine Ebene)
+    let parentId = null;
+    if (body.parentId) {
+      const par = await db.collection('comments').findOne({ _id: String(body.parentId), videoId: v._id });
+      if (par && (par.section === 'women') === women) parentId = par.parentId || par._id;
+    }
+    const c = { _id: newId(), videoId: v._id, userId: user._id, text, likedBy: [], createdAt: now(), ...(parentId ? { parentId } : {}), ...(women ? { section: 'women' } : {}) };
     await db.collection('comments').insertOne(c);
     if (!women) {
       await db.collection('videos').updateOne({ _id: v._id }, { $inc: { commentsCount: 1 } });
@@ -428,7 +434,7 @@ export function registerVideoRoutes(r) {
         }
       }
     } catch { /* Markierung ist nur Zusatz */ }
-    return { section: women ? 'women' : 'main', comment: { id: c._id, text, createdAt: c.createdAt, likes: 0, liked: false, canDelete: true, author: userCard(user), isCreator: user._id === v.authorId } };
+    return { section: women ? 'women' : 'main', comment: { id: c._id, parentId, text, createdAt: c.createdAt, likes: 0, liked: false, canDelete: true, author: userCard(user), isCreator: user._id === v.authorId } };
   }, { auth: true });
 
   r.delete('/api/comments/:id', async (ctx) => {
@@ -437,8 +443,10 @@ export function registerVideoRoutes(r) {
     if (!c || (c.section === 'women' && !user.womenVerified)) fail(404, 'Kommentar nicht gefunden.');
     const v = await db.collection('videos').findOne({ _id: c.videoId }, { projection: { authorId: 1 } });
     if (c.userId !== user._id && (!v || v.authorId !== user._id)) fail(403, 'Diesen Kommentar darfst du nicht loeschen.');
+    const kids = c.parentId ? 0 : await db.collection('comments').countDocuments({ parentId: c._id });
+    if (kids) await db.collection('comments').deleteMany({ parentId: c._id });
     await db.collection('comments').deleteOne({ _id: c._id });
-    if (v && c.section !== 'women') await db.collection('videos').updateOne({ _id: c.videoId }, { $inc: { commentsCount: -1 } });
+    if (v && c.section !== 'women') await db.collection('videos').updateOne({ _id: c.videoId }, { $inc: { commentsCount: -(1 + kids) } });
     return { ok: true };
   }, { auth: true });
 
