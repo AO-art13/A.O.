@@ -15,6 +15,62 @@ const CHAT_VOICE_MAX_SECONDS = 300;
 const EDIT_WINDOW_MS = 15 * 60 * 1000;
 const ALLOWED_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🔥', '👏'];
 
+// ── Gruppen-Konfiguration ──
+export const GROUP_CATEGORIES = ['talk', 'glaube', 'wissen', 'gaming', 'tech', 'sport', 'kochen', 'natur', 'musik', 'kreativ', 'business', 'familie', 'hilfe', 'sonstiges'];
+export const GROUP_THEMES = ['dusk', 'oasis', 'saffron', 'night', 'rose', 'sea', 'emerald', 'sand'];
+const SLOW_MODES = [0, 5, 10, 30, 60, 300, 900, 3600];
+const SYSTEM_CATEGORY = { main: 'glaube', g_natur: 'natur', g_gaming: 'gaming', g_tech: 'tech', g_nasheed: 'musik', g_kochen: 'kochen', g_sport: 'sport', g_talk: 'talk', g_hilfe: 'hilfe' };
+const SYSTEM_THEME = { main: 'saffron', g_natur: 'emerald', g_gaming: 'night', g_tech: 'sea', g_nasheed: 'dusk', g_kochen: 'rose', g_sport: 'oasis', g_talk: 'sand', g_hilfe: 'sea' };
+
+const categoryOf = (c) => (GROUP_CATEGORIES.includes(c.category) ? c.category : SYSTEM_CATEGORY[c._id] || 'sonstiges');
+const themeOf = (c) => (GROUP_THEMES.includes(c.theme) ? c.theme : SYSTEM_THEME[c._id] || GROUP_THEMES[Math.abs([...String(c._id)].reduce((a, ch) => a + ch.charCodeAt(0), 0)) % GROUP_THEMES.length]);
+
+// Alle konfigurierbaren Eigenschaften einer Gruppe in einheitlicher Form
+export function groupConfig(c) {
+  return {
+    category: categoryOf(c),
+    tags: Array.isArray(c.tags) ? c.tags : [],
+    rules: c.rules || '',
+    welcome: c.welcome || '',
+    theme: themeOf(c),
+    bannerUrl: (c.banner && c.banner.url) || '',
+    iconUrl: (c.iconImage && c.iconImage.url) || '',
+    joinMode: c.joinMode === 'approval' ? 'approval' : 'open',
+    maxMembers: Number(c.maxMembers) || 0,
+    whoCanPost: c.whoCanPost === 'admins' ? 'admins' : 'all',
+    allowMedia: c.allowMedia !== false,
+    allowPolls: c.allowPolls !== false,
+    slowMode: SLOW_MODES.includes(Number(c.slowMode)) ? Number(c.slowMode) : 0,
+    membersCanInvite: c.membersCanInvite !== false,
+    showMembers: c.showMembers !== false
+  };
+}
+
+// Eingaben der Gruppen-Konfiguration pruefen und als $set-Objekt liefern
+function readGroupConfig(body, storage) {
+  const set = {};
+  if (body.category !== undefined) set.category = oneOf(body.category, GROUP_CATEGORIES, 'sonstiges');
+  if (body.tags !== undefined) {
+    const raw = Array.isArray(body.tags) ? body.tags : String(body.tags || '').split(/[,#\n]/);
+    const seen = new Set();
+    set.tags = raw.map((t) => String(t || '').trim().toLowerCase().replace(/[^\p{L}\p{N}_-]+/gu, '')).filter((t) => t.length >= 2 && t.length <= 20 && !seen.has(t) && seen.add(t)).slice(0, 6);
+  }
+  if (body.rules !== undefined) set.rules = str(body.rules, { max: 1200, field: 'Regeln' });
+  if (body.welcome !== undefined) set.welcome = str(body.welcome, { max: 300, field: 'Willkommensnachricht' });
+  if (body.theme !== undefined) set.theme = oneOf(body.theme, GROUP_THEMES, 'dusk');
+  if (body.banner !== undefined) { if (body.banner) { storage.assertOwnMedia(body.banner); set.banner = { url: body.banner.url, publicId: body.banner.publicId, resourceType: 'image' }; } else set.banner = null; }
+  if (body.iconImage !== undefined) { if (body.iconImage) { storage.assertOwnMedia(body.iconImage); set.iconImage = { url: body.iconImage.url, publicId: body.iconImage.publicId, resourceType: 'image' }; } else set.iconImage = null; }
+  if (body.joinMode !== undefined) set.joinMode = oneOf(body.joinMode, ['open', 'approval'], 'open');
+  if (body.maxMembers !== undefined) set.maxMembers = intParam(body.maxMembers, { min: 0, max: 5000, fallback: 0 });
+  if (body.whoCanPost !== undefined) set.whoCanPost = oneOf(body.whoCanPost, ['all', 'admins'], 'all');
+  if (body.allowMedia !== undefined) set.allowMedia = bool(body.allowMedia, true);
+  if (body.allowPolls !== undefined) set.allowPolls = bool(body.allowPolls, true);
+  if (body.slowMode !== undefined) set.slowMode = SLOW_MODES.includes(Number(body.slowMode)) ? Number(body.slowMode) : 0;
+  if (body.membersCanInvite !== undefined) set.membersCanInvite = bool(body.membersCanInvite, true);
+  if (body.showMembers !== undefined) set.showMembers = bool(body.showMembers, true);
+  return set;
+}
+
 export const SYSTEM_GROUPS = [
   { _id: 'main', name: 'Hauptgruppe Männer', icon: '👑', description: 'Die offizielle Hauptgruppe der A.O.-Community für Männer. Jeder Mann ist automatisch dabei.', genderRestriction: 'male' },
   { _id: 'g_natur', name: 'Natur & Achtsamkeit', icon: '🌿', description: 'Naturerlebnisse, frische Luft und kleine Auszeiten im Gruenen.' },
@@ -129,6 +185,8 @@ async function chatSummary(db, chat, membership, viewer, usersMap) {
     type: chat.type,
     name: chat.name,
     icon: chat.icon || '',
+    iconUrl: (chat.iconImage && chat.iconImage.url) || '',
+    theme: chat.type === 'group' ? themeOf(chat) : undefined,
     description: chat.description || '',
     system: !!chat.system,
     isPublic: !!chat.isPublic,
@@ -185,24 +243,68 @@ export function registerChatRoutes(r) {
     return { total };
   }, { auth: true });
 
-  // Oeffentliche Gruppen entdecken
+  // Gruppen-Browser: oeffentliche Gruppen entdecken (Suche, Kategorie, Sortierung)
   r.get('/api/chats/directory', async (ctx) => {
     const { db, user, query } = ctx;
     const q = { type: 'group', isPublic: true };
     if (!user.womenVerified) q.womenOnly = { $ne: true };
     if (user.gender !== 'male') q.genderRestriction = { $ne: 'male' };
     const s = String(query.q || '').trim().slice(0, 60);
-    if (s) q.$or = [{ name: searchRegex(s) }, { description: searchRegex(s) }];
-    const groups = await db.collection('chats').find(q).sort({ lastMessageAt: -1 }).limit(60).toArray();
-    const mine = user ? new Set((await db.collection('memberships').find({ userId: user._id }).toArray()).map((m) => m.chatId)) : new Set();
+    if (s) q.$or = [{ name: searchRegex(s) }, { description: searchRegex(s) }, { tags: s.toLowerCase().replace(/^#/, '') }];
+    const cat = oneOf(query.category, GROUP_CATEGORIES, null);
+    const sort = oneOf(query.sort, ['popular', 'active', 'new'], 'popular');
+    const all = await db.collection('chats').find(q).limit(400).toArray();
+    const groups = cat ? all.filter((g) => categoryOf(g) === cat) : all;
+    const mine = new Set((await db.collection('memberships').find({ userId: user._id }).toArray()).map((m) => m.chatId));
+    const pending = new Set((await db.collection('joinRequests').find({ userId: user._id, status: 'pending' }).toArray()).map((x) => x.chatId));
+    const dayAgo = new Date(Date.now() - 86400000).toISOString();
     const out = [];
     for (const g of groups) {
       const members = await db.collection('memberships').find({ chatId: g._id }, { projection: { userId: 1 } }).toArray();
-      const usersMap = await loadUsersMap(db, members.map((m) => m.userId).slice(0, 300));
+      const usersMap = await loadUsersMap(db, members.map((m) => m.userId).slice(0, 120));
       const online = [...usersMap.values()].filter(isOnline).length;
-      out.push({ id: g._id, name: g.name, icon: g.icon, description: g.description, system: !!g.system, members: members.length, online, isMember: mine.has(g._id), womenOnly: !!g.womenOnly, genderRestriction: restrictionOf(g) });
+      const active24 = await db.collection('messages').countDocuments({ chatId: g._id, createdAt: { $gt: dayAgo }, type: { $ne: 'system' } });
+      out.push({
+        id: g._id, name: g.name, icon: g.icon, description: g.description, system: !!g.system,
+        ...groupConfig(g), members: members.length, online, active24,
+        isMember: mine.has(g._id), pending: pending.has(g._id), womenOnly: !!g.womenOnly, genderRestriction: restrictionOf(g),
+        createdAt: g.createdAt, lastMessageAt: g.lastMessageAt
+      });
     }
-    return { groups: out };
+    const counts = {};
+    all.forEach((g) => { const c = categoryOf(g); counts[c] = (counts[c] || 0) + 1; });
+    const cmp = sort === 'new' ? (a, b) => String(b.createdAt).localeCompare(String(a.createdAt))
+      : sort === 'active' ? (a, b) => (b.active24 - a.active24) || (b.online - a.online) || (b.members - a.members)
+        : (a, b) => (b.members - a.members) || (b.online - a.online);
+    out.sort(cmp);
+    return { groups: out.slice(0, 120), categories: counts, total: all.length };
+  }, { auth: true });
+
+  // Gruppenprofil ansehen (auch ohne Mitgliedschaft, solange die Gruppe oeffentlich ist oder ein Einladungscode vorliegt)
+  r.get('/api/chats/:id/preview', async (ctx) => {
+    const { db, user, params, query } = ctx;
+    const chat = await getChat(db, params.id);
+    if (chat.type !== 'group') fail(404, 'Dieser Chat existiert nicht.');
+    const mem = await getMembership(db, chat._id, user._id, false);
+    if (!mem && !chat.isPublic && query.code !== chat.inviteCode) fail(403, 'Diese Gruppe ist privat.');
+    const members = await db.collection('memberships').find({ chatId: chat._id }).sort({ joinedAt: 1 }).toArray();
+    const usersMap = await loadUsersMap(db, members.map((m) => m.userId).slice(0, 150));
+    const online = [...usersMap.values()].filter(isOnline).length;
+    const cfg = groupConfig(chat);
+    const owner = chat.ownerId ? (await loadUsersMap(db, [chat.ownerId])).get(chat.ownerId) : null;
+    const dayAgo = new Date(Date.now() - 86400000).toISOString();
+    const req = mem ? null : await db.collection('joinRequests').findOne({ chatId: chat._id, userId: user._id, status: 'pending' });
+    return {
+      group: {
+        id: chat._id, name: chat.name, icon: chat.icon, description: chat.description, system: !!chat.system, isPublic: !!chat.isPublic,
+        ...cfg, genderRestriction: restrictionOf(chat), members: members.length, online, createdAt: chat.createdAt,
+        active24: await db.collection('messages').countDocuments({ chatId: chat._id, createdAt: { $gt: dayAgo }, type: { $ne: 'system' } }),
+        isMember: !!mem, pending: !!req, canEnter: canEnter(user, chat), banned: (chat.bannedIds || []).includes(user._id),
+        full: cfg.maxMembers > 0 && members.length >= cfg.maxMembers,
+        owner: owner ? userCard(owner) : null,
+        sample: cfg.showMembers ? members.slice(0, 10).map((m) => usersMap.get(m.userId)).filter(Boolean).map(userCard) : []
+      }
+    };
   }, { auth: true });
 
   // Neue Gruppe erstellen
@@ -217,7 +319,9 @@ export function registerChatRoutes(r) {
     const menOnly = body.genderRestriction === 'male';
     if (womenOnly && !user.womenVerified) fail(403, 'Frauen-Gruppen koennen nur verifizierte Frauen erstellen.');
     if (menOnly && user.gender !== 'male') fail(403, 'Männer-Gruppen können nur Männer erstellen.', { code: 'GENDER_RESTRICTED' });
+    const cfgSet = readGroupConfig(body, ctx.storage);
     const chat = {
+      ...cfgSet,
       womenOnly,
       genderRestriction: womenOnly ? 'female' : menOnly ? 'male' : 'all',
       _id: newId(), type: 'group', system: false, name, description, icon, ownerId: user._id,
@@ -243,19 +347,102 @@ export function registerChatRoutes(r) {
     return { chatId: chat._id };
   }, { auth: true });
 
-  // Einer Gruppe beitreten (oeffentlich oder per Einladungscode)
+  // Einer Gruppe beitreten (oeffentlich oder per Einladungscode); bei „Beitritt mit Genehmigung“ wird eine Anfrage gestellt
   r.post('/api/chats/:id/join', async (ctx) => {
     const { db, user, params, body } = ctx;
     const chat = await getChat(db, params.id);
     if (chat.type !== 'group') fail(400, 'Diesem Chat kann man nicht beitreten.');
     if (await getMembership(db, chat._id, user._id, false)) return { chatId: chat._id, already: true };
     assertCanEnter(user, chat);
-    if (!chat.isPublic && body.code !== chat.inviteCode) fail(403, 'Diese Gruppe ist privat. Du brauchst einen gueltigen Einladungslink.');
+    const viaInvite = !!body.code && body.code === chat.inviteCode;
+    if (!chat.isPublic && !viaInvite) fail(403, 'Diese Gruppe ist privat. Du brauchst einen gueltigen Einladungslink.');
     if ((chat.bannedIds || []).includes(user._id)) fail(403, 'Du wurdest aus dieser Gruppe entfernt.');
+    const cfg = groupConfig(chat);
+    if (cfg.maxMembers > 0 && (await memberCount(db, chat._id)) >= cfg.maxMembers) fail(409, 'Diese Gruppe ist voll.', { code: 'GROUP_FULL' });
     if (!isMainId(chat._id)) await assertGroupLimit(db, user._id);
+    if (cfg.joinMode === 'approval' && !viaInvite) {
+      const ex = await db.collection('joinRequests').findOne({ chatId: chat._id, userId: user._id, status: 'pending' });
+      if (!ex) {
+        rateLimit('joinreq:' + user._id, 20, 3600000);
+        await db.collection('joinRequests').insertOne({ _id: newId(), chatId: chat._id, userId: user._id, status: 'pending', message: str(body.message || '', { max: 300, field: 'Nachricht' }), createdAt: now() });
+      }
+      return { pending: true, chatId: chat._id };
+    }
     await addMember(db, chat._id, user._id, 'member');
     await systemMessage(db, chat, `${user.name} ist der Gruppe beigetreten.`);
-    return { chatId: chat._id };
+    return { chatId: chat._id, welcome: cfg.welcome, rules: cfg.rules };
+  }, { auth: true });
+
+  // Beitrittsanfrage zurueckziehen
+  r.delete('/api/chats/:id/request', async (ctx) => {
+    await ctx.db.collection('joinRequests').deleteMany({ chatId: ctx.params.id, userId: ctx.user._id, status: 'pending' });
+    return { ok: true };
+  }, { auth: true });
+
+  // Offene Anfragen (Admins)
+  r.get('/api/chats/:id/requests', async (ctx) => {
+    const { db, user, params } = ctx;
+    const chat = await getChat(db, params.id);
+    const me = await getMembership(db, chat._id, user._id);
+    if (chat.type !== 'group' || !isAdmin(me)) fail(403, 'Nur Admins sehen Beitrittsanfragen.');
+    const reqs = await db.collection('joinRequests').find({ chatId: chat._id, status: 'pending' }).sort({ createdAt: 1 }).limit(200).toArray();
+    const usersMap = await loadUsersMap(db, reqs.map((x) => x.userId));
+    return { requests: reqs.filter((x) => usersMap.has(x.userId)).map((x) => ({ user: userCard(usersMap.get(x.userId)), message: x.message || '', createdAt: x.createdAt })) };
+  }, { auth: true });
+
+  // Anfrage annehmen / ablehnen (Admins)
+  r.post('/api/chats/:id/requests/:userId', async (ctx) => {
+    const { db, user, params, body } = ctx;
+    const chat = await getChat(db, params.id);
+    const me = await getMembership(db, chat._id, user._id);
+    if (chat.type !== 'group' || !isAdmin(me)) fail(403, 'Nur Admins koennen Anfragen bearbeiten.');
+    const reqDoc = await db.collection('joinRequests').findOne({ chatId: chat._id, userId: params.userId, status: 'pending' });
+    if (!reqDoc) fail(404, 'Diese Anfrage gibt es nicht mehr.');
+    if (body.approve === true) {
+      const cfg = groupConfig(chat);
+      if (cfg.maxMembers > 0 && (await memberCount(db, chat._id)) >= cfg.maxMembers) fail(409, 'Die Gruppe ist voll.', { code: 'GROUP_FULL' });
+      const target = await db.collection('users').findOne({ _id: params.userId });
+      if (!target) { await db.collection('joinRequests').deleteOne({ _id: reqDoc._id }); fail(404, 'Dieses Konto existiert nicht mehr.'); }
+      if (!isMainId(chat._id)) { try { await assertGroupLimit(db, target._id); } catch (e) { fail(409, `${target.name} ist schon in zu vielen Gruppen.`); } }
+      if (!(await getMembership(db, chat._id, target._id, false))) {
+        await addMember(db, chat._id, target._id, 'member');
+        await systemMessage(db, chat, `${target.name} ist der Gruppe beigetreten.`);
+      }
+    }
+    await db.collection('joinRequests').deleteOne({ _id: reqDoc._id });
+    return { ok: true };
+  }, { auth: true });
+
+  // Gesperrte Mitglieder (Admins) und Entsperren
+  r.get('/api/chats/:id/bans', async (ctx) => {
+    const { db, user, params } = ctx;
+    const chat = await getChat(db, params.id);
+    const me = await getMembership(db, chat._id, user._id);
+    if (chat.type !== 'group' || !isAdmin(me)) fail(403, 'Nur Admins sehen die Sperrliste.');
+    const usersMap = await loadUsersMap(db, chat.bannedIds || []);
+    return { banned: (chat.bannedIds || []).filter((id) => usersMap.has(id)).map((id) => userCard(usersMap.get(id))) };
+  }, { auth: true });
+
+  r.delete('/api/chats/:id/bans/:userId', async (ctx) => {
+    const { db, user, params } = ctx;
+    const chat = await getChat(db, params.id);
+    const me = await getMembership(db, chat._id, user._id);
+    if (chat.type !== 'group' || !isAdmin(me)) fail(403, 'Nur Admins koennen entsperren.');
+    await db.collection('chats').updateOne({ _id: chat._id }, { $pull: { bannedIds: params.userId } });
+    return { ok: true };
+  }, { auth: true });
+
+  // Gruppe loeschen (nur Ersteller)
+  r.delete('/api/chats/:id', async (ctx) => {
+    const { db, user, params } = ctx;
+    const chat = await getChat(db, params.id);
+    const me = await getMembership(db, chat._id, user._id);
+    if (chat.type !== 'group' || chat.system || me.role !== 'owner') fail(403, 'Nur der Ersteller kann die Gruppe loeschen.');
+    await db.collection('chats').deleteOne({ _id: chat._id });
+    await db.collection('memberships').deleteMany({ chatId: chat._id });
+    await db.collection('messages').deleteMany({ chatId: chat._id });
+    await db.collection('joinRequests').deleteMany({ chatId: chat._id });
+    return { ok: true };
   }, { auth: true });
 
   r.post('/api/chats/:id/leave', async (ctx) => {
@@ -313,7 +500,7 @@ export function registerChatRoutes(r) {
     const roleOrder = { owner: 0, admin: 1, member: 2 };
     const memberList = members.filter((m) => usersMap.has(m.userId)).map((m) => {
       const u = usersMap.get(m.userId);
-      return { ...userCard(u), role: m.role, online: isOnline(u), lastSeenAt: mergeSettings(u.settings).privacy.showOnline ? u.lastSeenAt : null, isMe: u._id === user._id };
+      return { ...userCard(u), role: m.role, silenced: !!(m.mutedUntil && m.mutedUntil > now()), online: isOnline(u), lastSeenAt: mergeSettings(u.settings).privacy.showOnline ? u.lastSeenAt : null, isMe: u._id === user._id };
     }).sort((a, b) => (b.isMe - a.isMe) || (roleOrder[a.role] - roleOrder[b.role]) || (b.online - a.online) || a.name.localeCompare(b.name));
     let pinned = chat.pinned;
     if (pinned) {
@@ -328,7 +515,11 @@ export function registerChatRoutes(r) {
         ownerId: chat.ownerId || null,
         memberCount: members.length,
         onlineCount: memberList.filter((m) => m.online).length,
-        inviteCode: isAdmin(me) || chat.isPublic ? chat.inviteCode : null,
+        ...(chat.type === 'group' ? groupConfig(chat) : {}),
+        isPublic: !!chat.isPublic,
+        pendingRequests: chat.type === 'group' && isAdmin(me) ? await db.collection('joinRequests').countDocuments({ chatId: chat._id, status: 'pending' }) : 0,
+        myMutedUntil: me.mutedUntil || null,
+        inviteCode: isAdmin(me) || chat.isPublic || (chat.membersCanInvite !== false && chat.joinMode !== 'approval') ? chat.inviteCode : null,
         pinnedMessage: pinned,
         canEdit: chat.type === 'group' && !chat.system && isAdmin(me),
         canModerate: chat.type === 'group' && isAdmin(me),
@@ -344,14 +535,40 @@ export function registerChatRoutes(r) {
     const chat = await getChat(db, params.id);
     const me = await getMembership(db, chat._id, user._id);
     if (chat.type !== 'group' || chat.system || !isAdmin(me)) fail(403, 'Nur Admins koennen die Gruppe bearbeiten.');
-    const set = {};
+    const set = readGroupConfig(body, ctx.storage);
     if (body.name !== undefined) set.name = str(body.name, { max: 60, min: 2, field: 'Gruppenname' });
     if (body.description !== undefined) set.description = str(body.description, { max: 300, field: 'Beschreibung' });
     if (body.icon !== undefined) set.icon = str(body.icon, { max: 8, min: 1, field: 'Symbol' });
     if (body.isPublic !== undefined) set.isPublic = bool(body.isPublic, chat.isPublic);
     if (body.newInvite) set.inviteCode = newId().slice(0, 10);
+    if (set.maxMembers && set.maxMembers < (await memberCount(db, chat._id))) fail(400, 'Das Limit ist kleiner als die aktuelle Mitgliederzahl.');
     await db.collection('chats').updateOne({ _id: chat._id }, { $set: set });
+    // Alte Bilder aufraeumen, wenn sie ersetzt oder entfernt wurden
+    for (const k of ['banner', 'iconImage']) {
+      if (set[k] !== undefined && chat[k] && chat[k].publicId && (!set[k] || set[k].publicId !== chat[k].publicId)) ctx.storage.destroy(chat[k].publicId, 'image');
+    }
     if (set.name && set.name !== chat.name) await systemMessage(db, chat, `${user.name} hat die Gruppe in „${set.name}“ umbenannt.`);
+    if (set.joinMode === 'open' && chat.joinMode === 'approval') {
+      const pend = await db.collection('joinRequests').find({ chatId: chat._id, status: 'pending' }).toArray();
+      for (const rq of pend) {
+        try { await addMember(db, chat._id, rq.userId, 'member'); } catch { /* ignore */ }
+        await db.collection('joinRequests').deleteOne({ _id: rq._id });
+      }
+    }
+    return { ok: true };
+  }, { auth: true });
+
+  // Mitglied stummschalten (darf dann nicht schreiben), minutes: 0 = aufheben, -1 = unbegrenzt
+  r.post('/api/chats/:id/members/:userId/silence', async (ctx) => {
+    const { db, user, params, body } = ctx;
+    const chat = await getChat(db, params.id);
+    const me = await getMembership(db, chat._id, user._id);
+    if (chat.type !== 'group' || !isAdmin(me)) fail(403, 'Nur Admins koennen Mitglieder stummschalten.');
+    const target = await getMembership(db, chat._id, params.userId);
+    if (target.role === 'owner' || (target.role === 'admin' && me.role !== 'owner')) fail(403, 'Dieses Mitglied kannst du nicht stummschalten.');
+    const minutes = intParam(body.minutes, { min: -1, max: 60 * 24 * 30, fallback: 0 });
+    const until = minutes === 0 ? null : minutes < 0 ? '9999-12-31T00:00:00.000Z' : new Date(Date.now() + minutes * 60000).toISOString();
+    await db.collection('memberships').updateOne({ _id: target._id }, { $set: { mutedUntil: until } });
     return { ok: true };
   }, { auth: true });
 
@@ -412,6 +629,20 @@ export function registerChatRoutes(r) {
     rateLimit('msg:' + user._id, 40, 60000);
     const chat = await getChat(db, params.id);
     const me = await getMembership(db, chat._id, user._id);
+    if (chat.type === 'group' && !chat.system) {
+      const cfg = groupConfig(chat);
+      if (me.mutedUntil && me.mutedUntil > now()) fail(403, 'Ein Admin hat dich in dieser Gruppe stummgeschaltet.', { code: 'SILENCED' });
+      if (!isAdmin(me)) {
+        if (cfg.whoCanPost === 'admins') fail(403, 'In dieser Gruppe duerfen nur Admins schreiben.', { code: 'ADMINS_ONLY' });
+        if (body.media && !cfg.allowMedia) fail(403, 'In dieser Gruppe sind Fotos, Videos, Dateien und Sprachnachrichten ausgeschaltet.', { code: 'MEDIA_OFF' });
+        if (body.poll && !cfg.allowPolls) fail(403, 'In dieser Gruppe sind Umfragen ausgeschaltet.', { code: 'POLLS_OFF' });
+        if (cfg.slowMode > 0) {
+          const last = await db.collection('messages').find({ chatId: chat._id, senderId: user._id }).sort({ createdAt: -1 }).limit(1).toArray();
+          const wait = last.length ? Math.ceil((new Date(last[0].createdAt).getTime() + cfg.slowMode * 1000 - Date.now()) / 1000) : 0;
+          if (wait > 0) fail(429, `Langsamer Modus: Du kannst in ${wait} s wieder schreiben.`, { code: 'SLOW_MODE', wait });
+        }
+      }
+    }
     if (chat.type === 'dm') {
       const otherId = chat.memberIds.find((id) => id !== user._id);
       const other = await db.collection('users').findOne({ _id: otherId });
