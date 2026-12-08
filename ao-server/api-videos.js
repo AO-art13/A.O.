@@ -104,6 +104,8 @@ function validateEdit(body, current) {
   return out;
 }
 
+export const VOICE_MAX_SECONDS = 120;
+
 export function registerVideoRoutes(r) {
   // Upload vorbereiten (signiert den direkten Upload zum Speicher)
   r.post('/api/uploads/sign', async (ctx) => {
@@ -389,7 +391,7 @@ export function registerVideoRoutes(r) {
       const list = await db.collection('comments').find({ videoId: v._id, ...q }).sort({ createdAt: -1 }).limit(200).toArray();
       const map = await loadUsersMap(db, list.map((c) => c.userId));
       return list.filter((c) => !blocked.has(c.userId)).map((c) => ({
-        id: c._id, parentId: c.parentId || null, text: c.text, createdAt: c.createdAt, likes: (c.likedBy || []).length,
+        id: c._id, parentId: c.parentId || null, text: c.text, voice: c.voice ? { url: c.voice.url, duration: c.voice.duration } : null, createdAt: c.createdAt, likes: (c.likedBy || []).length,
         liked: !!user && (c.likedBy || []).includes(user._id),
         canDelete: !!user && (user._id === c.userId || (user._id === v.authorId && (!c.section || seesWomen))),
         author: userCard(map.get(c.userId)), isCreator: c.userId === v.authorId
@@ -407,16 +409,26 @@ export function registerVideoRoutes(r) {
     if (v.commentsEnabled === false) fail(403, 'Kommentare sind fuer diesen Beitrag deaktiviert.');
     const author = await db.collection('users').findOne({ _id: v.authorId }, { projection: { blockedIds: 1 } });
     if (author && (author.blockedIds || []).includes(user._id)) fail(403, 'Du kannst hier nicht kommentieren.');
-    const text = str(body.text, { max: 1000, min: 1, field: 'Kommentar' });
     // Verifizierte Frauen schreiben ausschliesslich in den Frauen-Bereich, alle anderen in den normalen
     const women = !!user.womenVerified;
+    // Sprachmemo: nur Maenner, nur im Maenner-Bereich, hoechstens 2 Minuten
+    let voice = null;
+    if (body.voice) {
+      if (women || user.gender !== 'male') fail(403, 'Sprachmemos sind nur im Maenner-Bereich fuer Maenner moeglich.');
+      const dur = Number(body.voice.duration);
+      if (!Number.isFinite(dur) || dur <= 0) fail(400, 'Die Dauer des Sprachmemos fehlt.');
+      if (dur > VOICE_MAX_SECONDS + 1) fail(400, 'Sprachmemos dauern hoechstens 2 Minuten.');
+      ctx.storage.assertOwnMedia(body.voice);
+      voice = { url: body.voice.url, publicId: body.voice.publicId, resourceType: body.voice.resourceType || 'video', duration: Math.min(VOICE_MAX_SECONDS, Math.round(dur * 10) / 10) };
+    }
+    const text = str(body.text || '', { max: 1000, min: voice ? 0 : 1, field: 'Kommentar' });
     // Antwort: gehoert als Unterpunkt zum obersten Kommentar (nur eine Ebene)
     let parentId = null;
     if (body.parentId) {
       const par = await db.collection('comments').findOne({ _id: String(body.parentId), videoId: v._id });
       if (par && (par.section === 'women') === women) parentId = par.parentId || par._id;
     }
-    const c = { _id: newId(), videoId: v._id, userId: user._id, text, likedBy: [], createdAt: now(), ...(parentId ? { parentId } : {}), ...(women ? { section: 'women' } : {}) };
+    const c = { _id: newId(), videoId: v._id, userId: user._id, text, likedBy: [], createdAt: now(), ...(parentId ? { parentId } : {}), ...(voice ? { voice } : {}), ...(women ? { section: 'women' } : {}) };
     await db.collection('comments').insertOne(c);
     if (!women) {
       await db.collection('videos').updateOne({ _id: v._id }, { $inc: { commentsCount: 1 } });
@@ -434,7 +446,7 @@ export function registerVideoRoutes(r) {
         }
       }
     } catch { /* Markierung ist nur Zusatz */ }
-    return { section: women ? 'women' : 'main', comment: { id: c._id, parentId, text, createdAt: c.createdAt, likes: 0, liked: false, canDelete: true, author: userCard(user), isCreator: user._id === v.authorId } };
+    return { section: women ? 'women' : 'main', comment: { id: c._id, parentId, text, voice: voice ? { url: voice.url, duration: voice.duration } : null, createdAt: c.createdAt, likes: 0, liked: false, canDelete: true, author: userCard(user), isCreator: user._id === v.authorId } };
   }, { auth: true });
 
   r.delete('/api/comments/:id', async (ctx) => {

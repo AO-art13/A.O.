@@ -5,12 +5,13 @@
 //    Anheften, Umfragen, Lesebestaetigungen, Stummschalten,
 //    Archivieren, Als ungelesen markieren, Admins, Entfernen
 // ─────────────────────────────────────────────────────────────
-import { now, newId, fail, str, bool, intParam, rateLimit } from './core.js';
+import { now, newId, fail, str, bool, intParam, rateLimit, oneOf } from './core.js';
 import { userCard, isOnline, mergeSettings, searchRegex } from './model.js';
 import { loadUsersMap, isFollowing } from './api-users.js';
 import { isMainId } from './maingroups.js';
 
 const MAX_EXTRA_GROUPS = 5;          // neben der Hauptgruppe
+const CHAT_VOICE_MAX_SECONDS = 300;
 const EDIT_WINDOW_MS = 15 * 60 * 1000;
 const ALLOWED_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🔥', '👏'];
 
@@ -114,6 +115,7 @@ function messageOut(m, viewer, usersMap) {
     replyTo: m.replyTo && !m.deletedForAll ? m.replyTo : null,
     reactions: Object.values(reactions)
   };
+  if (m.media && !m.deletedForAll) out.media = { kind: m.media.kind, url: m.media.url, duration: m.media.duration };
   if (m.poll && !m.deletedForAll) {
     const total = m.poll.options.reduce((s, o) => s + o.votes.length, 0);
     out.poll = { question: m.poll.question, total, options: m.poll.options.map((o) => ({ text: o.text, votes: o.votes.length, mine: o.votes.includes(viewer._id) })) };
@@ -426,6 +428,16 @@ export function registerChatRoutes(r) {
       msg.type = 'poll';
       msg.text = question;
       msg.poll = { question, options: options.map((t) => ({ text: t, votes: [] })) };
+    } else if (body.media) {
+      // Anhang: Foto, Video oder Sprachnachricht (optional mit Text darunter)
+      const kind = oneOf(body.media.kind, ['image', 'video', 'audio'], null);
+      if (!kind) fail(400, 'Unbekannter Anhang.');
+      ctx.storage.assertOwnMedia(body.media);
+      const dur = Number(body.media.duration);
+      if (kind === 'audio' && !(dur > 0 && dur <= CHAT_VOICE_MAX_SECONDS + 1)) fail(400, 'Sprachnachrichten dauern hoechstens 5 Minuten.');
+      msg.type = kind;
+      msg.text = str(body.text || '', { max: 2000, min: 0, field: 'Nachricht' });
+      msg.media = { url: body.media.url, publicId: body.media.publicId, resourceType: body.media.resourceType || (kind === 'image' ? 'image' : 'video'), kind, duration: Number.isFinite(dur) ? Math.round(dur * 10) / 10 : null };
     } else {
       msg.text = str(body.text, { max: 2000, min: 1, field: 'Nachricht' });
     }
@@ -433,11 +445,11 @@ export function registerChatRoutes(r) {
       const orig = await db.collection('messages').findOne({ _id: String(body.replyToId), chatId: chat._id });
       if (orig && !orig.deletedForAll) {
         const sender = orig.senderId ? await db.collection('users').findOne({ _id: orig.senderId }, { projection: { name: 1 } }) : null;
-        msg.replyTo = { id: orig._id, text: String(orig.text || '').slice(0, 200), senderName: sender ? sender.name : 'System' };
+        msg.replyTo = { id: orig._id, text: String(previewOf(orig) || '').slice(0, 200), senderName: sender ? sender.name : 'System' };
       }
     }
     await db.collection('messages').insertOne(msg);
-    const preview = msg.type === 'poll' ? '📊 ' + msg.text : msg.text;
+    const preview = previewOf(msg);
     await db.collection('chats').updateOne({ _id: chat._id }, { $set: { lastMessage: { text: preview.slice(0, 120), senderName: user.name, senderId: user._id, type: msg.type }, lastMessageAt: msg.createdAt } });
     await db.collection('memberships').updateOne({ _id: me._id }, { $set: { lastReadAt: msg.createdAt, markedUnread: false, hidden: false } });
     return { message: messageOut(msg, user, new Map([[user._id, user]])) };
@@ -464,7 +476,7 @@ export function registerChatRoutes(r) {
     const me = await getMembership(db, msg.chatId, user._id);
     if (query.for === 'all') {
       if (msg.senderId !== user._id && !isAdmin(me)) fail(403, 'Nur eigene Nachrichten koennen fuer alle geloescht werden.');
-      await db.collection('messages').updateOne({ _id: msg._id }, { $set: { deletedForAll: true, text: '', poll: null, reactions: [], updatedAt: now() } });
+      await db.collection('messages').updateOne({ _id: msg._id }, { $set: { deletedForAll: true, text: '', poll: null, media: null, reactions: [], updatedAt: now() } });
       const chat = await db.collection('chats').findOne({ _id: msg.chatId });
       if (chat && chat.pinned && chat.pinned.messageId === msg._id) await db.collection('chats').updateOne({ _id: chat._id }, { $set: { pinned: null } });
       await refreshLastMessage(db, msg.chatId);
@@ -574,10 +586,18 @@ async function assertGroupLimit(db, userId) {
   if (chats.length >= MAX_EXTRA_GROUPS) fail(409, `Du kannst maximal ${MAX_EXTRA_GROUPS} Gruppen (plus Hauptgruppe) angehoeren. Verlasse zuerst eine Gruppe.`, { code: 'GROUP_LIMIT' });
 }
 
+function previewOf(m) {
+  if (m.type === 'poll') return ('📊 ' + m.text).slice(0, 120);
+  if (m.type === 'image') return ('📷 ' + (m.text || 'Foto')).slice(0, 120);
+  if (m.type === 'video') return ('🎬 ' + (m.text || 'Video')).slice(0, 120);
+  if (m.type === 'audio') return '🎤 Sprachnachricht';
+  return String(m.text || '').slice(0, 120);
+}
+
 async function refreshLastMessage(db, chatId) {
   const last = await db.collection('messages').find({ chatId, deletedForAll: { $ne: true } }).sort({ createdAt: -1 }).limit(1).toArray();
   if (!last.length) { await db.collection('chats').updateOne({ _id: chatId }, { $set: { lastMessage: null } }); return; }
   const m = last[0];
   const sender = m.senderId ? await db.collection('users').findOne({ _id: m.senderId }, { projection: { name: 1 } }) : null;
-  await db.collection('chats').updateOne({ _id: chatId }, { $set: { lastMessage: { text: (m.type === 'poll' ? '📊 ' : '') + String(m.text).slice(0, 120), senderName: sender ? sender.name : '', senderId: m.senderId, type: m.type } } });
+  await db.collection('chats').updateOne({ _id: chatId }, { $set: { lastMessage: { text: previewOf(m), senderName: sender ? sender.name : '', senderId: m.senderId, type: m.type } } });
 }

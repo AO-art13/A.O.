@@ -155,7 +155,7 @@ export function registerAdminRoutes(r) {
     for (const g of groups.values()) {
       let target = null;
       if (g.type === 'video') { const v = await db.collection('videos').findOne({ _id: g.targetId }); if (v) { const a = await db.collection('users').findOne({ _id: v.authorId }); target = { title: v.title, kind: v.kind, visibility: v.visibility, underReview: !!v.underReview, mediaUrl: v.mediaUrl, thumbnailUrl: v.thumbnailUrl, author: userCard(a) }; } }
-      if (g.type === 'comment') { const c = await db.collection('comments').findOne({ _id: g.targetId }); if (c) { const a = await db.collection('users').findOne({ _id: c.userId }); target = { text: c.text, author: userCard(a) }; } }
+      if (g.type === 'comment') { const c = await db.collection('comments').findOne({ _id: g.targetId }); if (c) { const a = await db.collection('users').findOne({ _id: c.userId }); target = { text: c.text, voice: c.voice ? { url: c.voice.url, duration: c.voice.duration } : null, author: userCard(a) }; } }
       if (g.type === 'user') { const u = await db.collection('users').findOne({ _id: g.targetId }); if (u) target = { author: userCard(u), suspended: !!u.suspended }; }
       items.push({ type: g.type, targetId: g.targetId, count: g.reporters.size, reasons: g.reasons, notes: g.notes, latestAt: g.latestAt, target });
     }
