@@ -19,11 +19,14 @@ const ALLOWED_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏', '�
 export const GROUP_CATEGORIES = ['talk', 'glaube', 'wissen', 'gaming', 'tech', 'sport', 'kochen', 'natur', 'musik', 'kreativ', 'business', 'familie', 'hilfe', 'sonstiges'];
 export const GROUP_THEMES = ['dusk', 'oasis', 'saffron', 'night', 'rose', 'sea', 'emerald', 'sand'];
 const SLOW_MODES = [0, 5, 10, 30, 60, 300, 900, 3600];
+export const GROUP_MAX_MEMBERS = 30;   // harte Obergrenze fuer Nutzer-Gruppen
+const GROUP_LANGUAGES = ['any', 'de', 'en', 'ar', 'tr', 'fr'];
 const SYSTEM_CATEGORY = { main: 'glaube', g_natur: 'natur', g_gaming: 'gaming', g_tech: 'tech', g_nasheed: 'musik', g_kochen: 'kochen', g_sport: 'sport', g_talk: 'talk', g_hilfe: 'hilfe' };
 const SYSTEM_THEME = { main: 'saffron', g_natur: 'emerald', g_gaming: 'night', g_tech: 'sea', g_nasheed: 'dusk', g_kochen: 'rose', g_sport: 'oasis', g_talk: 'sand', g_hilfe: 'sea' };
 
-const categoryOf = (c) => (GROUP_CATEGORIES.includes(c.category) ? c.category : SYSTEM_CATEGORY[c._id] || 'sonstiges');
-const themeOf = (c) => (GROUP_THEMES.includes(c.theme) ? c.theme : SYSTEM_THEME[c._id] || GROUP_THEMES[Math.abs([...String(c._id)].reduce((a, ch) => a + ch.charCodeAt(0), 0)) % GROUP_THEMES.length]);
+const sysKey = (id) => (String(id).startsWith('f_') ? 'g_' + String(id).slice(2) : id === 'main_f' ? 'main' : id);
+const categoryOf = (c) => (GROUP_CATEGORIES.includes(c.category) ? c.category : SYSTEM_CATEGORY[sysKey(c._id)] || 'sonstiges');
+const themeOf = (c) => (GROUP_THEMES.includes(c.theme) ? c.theme : SYSTEM_THEME[sysKey(c._id)] || GROUP_THEMES[Math.abs([...String(c._id)].reduce((a, ch) => a + ch.charCodeAt(0), 0)) % GROUP_THEMES.length]);
 
 // Alle konfigurierbaren Eigenschaften einer Gruppe in einheitlicher Form
 export function groupConfig(c) {
@@ -36,7 +39,14 @@ export function groupConfig(c) {
     bannerUrl: (c.banner && c.banner.url) || '',
     iconUrl: (c.iconImage && c.iconImage.url) || '',
     joinMode: c.joinMode === 'approval' ? 'approval' : 'open',
-    maxMembers: Number(c.maxMembers) || 0,
+    maxMembers: c.system ? 0 : Math.min(Math.max(Number(c.maxMembers) || GROUP_MAX_MEMBERS, 2), GROUP_MAX_MEMBERS),
+    wallpaperUrl: (c.wallpaper && c.wallpaper.url) || '',
+    wallpaperDim: Number.isFinite(Number(c.wallpaperDim)) ? Math.min(80, Math.max(0, Number(c.wallpaperDim))) : 30,
+    language: GROUP_LANGUAGES.includes(c.language) ? c.language : 'any',
+    allowLinks: c.allowLinks !== false,
+    allowReactions: c.allowReactions !== false,
+    joinQuestion: c.joinQuestion || '',
+    announcement: c.announcement || '',
     whoCanPost: c.whoCanPost === 'admins' ? 'admins' : 'all',
     allowMedia: c.allowMedia !== false,
     allowPolls: c.allowPolls !== false,
@@ -61,7 +71,14 @@ function readGroupConfig(body, storage) {
   if (body.banner !== undefined) { if (body.banner) { storage.assertOwnMedia(body.banner); set.banner = { url: body.banner.url, publicId: body.banner.publicId, resourceType: 'image' }; } else set.banner = null; }
   if (body.iconImage !== undefined) { if (body.iconImage) { storage.assertOwnMedia(body.iconImage); set.iconImage = { url: body.iconImage.url, publicId: body.iconImage.publicId, resourceType: 'image' }; } else set.iconImage = null; }
   if (body.joinMode !== undefined) set.joinMode = oneOf(body.joinMode, ['open', 'approval'], 'open');
-  if (body.maxMembers !== undefined) set.maxMembers = intParam(body.maxMembers, { min: 0, max: 5000, fallback: 0 });
+  if (body.maxMembers !== undefined) set.maxMembers = intParam(body.maxMembers, { min: 2, max: GROUP_MAX_MEMBERS, fallback: GROUP_MAX_MEMBERS });
+  if (body.wallpaper !== undefined) { if (body.wallpaper) { storage.assertOwnMedia(body.wallpaper); set.wallpaper = { url: body.wallpaper.url, publicId: body.wallpaper.publicId, resourceType: 'image' }; } else set.wallpaper = null; }
+  if (body.wallpaperDim !== undefined) set.wallpaperDim = intParam(body.wallpaperDim, { min: 0, max: 80, fallback: 30 });
+  if (body.language !== undefined) set.language = oneOf(body.language, GROUP_LANGUAGES, 'any');
+  if (body.allowLinks !== undefined) set.allowLinks = bool(body.allowLinks, true);
+  if (body.allowReactions !== undefined) set.allowReactions = bool(body.allowReactions, true);
+  if (body.joinQuestion !== undefined) set.joinQuestion = str(body.joinQuestion, { max: 140, field: 'Beitrittsfrage' });
+  if (body.announcement !== undefined) set.announcement = str(body.announcement, { max: 300, field: 'Ankündigung' });
   if (body.whoCanPost !== undefined) set.whoCanPost = oneOf(body.whoCanPost, ['all', 'admins'], 'all');
   if (body.allowMedia !== undefined) set.allowMedia = bool(body.allowMedia, true);
   if (body.allowPolls !== undefined) set.allowPolls = bool(body.allowPolls, true);
@@ -83,6 +100,9 @@ export const SYSTEM_GROUPS = [
   { _id: 'g_hilfe', name: 'Hilfe & Support', icon: '🛟', description: 'Fragen zur Plattform? Hier wird geholfen.' }
 ];
 
+// Frauen-Zwillinge der Standard-Gruppen (strikte Trennung: jede Gruppe gehoert genau einem Geschlecht)
+const FEMALE_TWINS = SYSTEM_GROUPS.filter((g) => g._id !== 'main').map((g) => ({ ...g, _id: 'f_' + g._id.slice(2), genderRestriction: 'female' }));
+
 export async function ensureSystemGroups(db) {
   for (const g of SYSTEM_GROUPS) {
     const exists = await db.collection('chats').findOne({ _id: g._id }, { projection: { _id: 1 } });
@@ -93,6 +113,25 @@ export async function ensureSystemGroups(db) {
         lastMessage: null, lastMessageAt: now(), createdAt: now()
       });
     }
+  }
+  // Standard-Gruppen werden Maenner-Gruppen, dazu gibt es Frauen-Zwillinge
+  await db.collection('chats').updateMany({ system: true, _id: { $in: SYSTEM_GROUPS.map((g) => g._id) }, genderRestriction: { $nin: ['male', 'female'] } }, { $set: { genderRestriction: 'male' } });
+  for (const g of FEMALE_TWINS) {
+    const exists = await db.collection('chats').findOne({ _id: g._id }, { projection: { _id: 1 } });
+    if (!exists) {
+      await db.collection('chats').insertOne({
+        _id: g._id, type: 'group', system: true, name: g.name, icon: g.icon, description: g.description,
+        ownerId: null, isPublic: true, inviteCode: newId().slice(0, 10), pinned: null, womenOnly: true, genderRestriction: 'female',
+        lastMessage: null, lastMessageAt: now(), createdAt: now()
+      });
+    }
+  }
+  // Alte Nutzer-Gruppen ohne Geschlecht: dem Geschlecht des Erstellers zuordnen
+  const legacy = await db.collection('chats').find({ type: 'group', system: { $ne: true }, genderRestriction: { $nin: ['male', 'female'] }, womenOnly: { $ne: true } }).toArray();
+  for (const c of legacy) {
+    const owner = c.ownerId ? await db.collection('users').findOne({ _id: c.ownerId }, { projection: { gender: 1 } }) : null;
+    const female = owner && owner.gender === 'female';
+    await db.collection('chats').updateOne({ _id: c._id }, { $set: { genderRestriction: female ? 'female' : 'male', womenOnly: !!female } });
   }
 }
 
@@ -113,9 +152,9 @@ async function getMembership(db, chatId, userId, required = true) {
 export const restrictionOf = (chat) => (chat.womenOnly ? 'female' : chat.genderRestriction === 'male' ? 'male' : 'all');
 function canEnter(user, chat) {
   const r = restrictionOf(chat);
-  if (r === 'female') return !!user.womenVerified;
+  if (r === 'female') return user.gender === 'female' && !!user.womenVerified;
   if (r === 'male') return user.gender === 'male';
-  return true;
+  return false;   // Gruppen sind strikt nach Geschlecht getrennt
 }
 function assertCanEnter(user, chat) {
   if (canEnter(user, chat)) return;
@@ -247,8 +286,10 @@ export function registerChatRoutes(r) {
   r.get('/api/chats/directory', async (ctx) => {
     const { db, user, query } = ctx;
     const q = { type: 'group', isPublic: true };
-    if (!user.womenVerified) q.womenOnly = { $ne: true };
-    if (user.gender !== 'male') q.genderRestriction = { $ne: 'male' };
+    // Strikte Trennung: Maenner sehen nur Maenner-Gruppen, verifizierte Frauen nur Frauen-Gruppen
+    if (user.gender === 'male') q.genderRestriction = 'male';
+    else if (user.gender === 'female' && user.womenVerified) q.genderRestriction = 'female';
+    else return { groups: [], categories: {}, total: 0, side: user.gender === 'female' ? 'female-unverified' : 'none' };
     const s = String(query.q || '').trim().slice(0, 60);
     if (s) q.$or = [{ name: searchRegex(s) }, { description: searchRegex(s) }, { tags: s.toLowerCase().replace(/^#/, '') }];
     const cat = oneOf(query.category, GROUP_CATEGORIES, null);
@@ -277,7 +318,7 @@ export function registerChatRoutes(r) {
       : sort === 'active' ? (a, b) => (b.active24 - a.active24) || (b.online - a.online) || (b.members - a.members)
         : (a, b) => (b.members - a.members) || (b.online - a.online);
     out.sort(cmp);
-    return { groups: out.slice(0, 120), categories: counts, total: all.length };
+    return { groups: out.slice(0, 120), categories: counts, total: all.length, side: user.gender };
   }, { auth: true });
 
   // Gruppenprofil ansehen (auch ohne Mitgliedschaft, solange die Gruppe oeffentlich ist oder ein Einladungscode vorliegt)
@@ -286,6 +327,7 @@ export function registerChatRoutes(r) {
     const chat = await getChat(db, params.id);
     if (chat.type !== 'group') fail(404, 'Dieser Chat existiert nicht.');
     const mem = await getMembership(db, chat._id, user._id, false);
+    if (!mem && !canEnter(user, chat)) fail(404, 'Diese Gruppe gibt es nicht.');
     if (!mem && !chat.isPublic && query.code !== chat.inviteCode) fail(403, 'Diese Gruppe ist privat.');
     const members = await db.collection('memberships').find({ chatId: chat._id }).sort({ joinedAt: 1 }).toArray();
     const usersMap = await loadUsersMap(db, members.map((m) => m.userId).slice(0, 150));
@@ -315,15 +357,16 @@ export function registerChatRoutes(r) {
     const description = str(body.description || '', { max: 300, field: 'Beschreibung' });
     const icon = str(body.icon || '💬', { max: 8, field: 'Symbol' }) || '💬';
     await assertGroupLimit(db, user._id);
-    const womenOnly = body.genderRestriction === 'female';
-    const menOnly = body.genderRestriction === 'male';
+    // Das Geschlecht der Gruppe ergibt sich aus dem Ersteller (strikte Trennung)
+    const womenOnly = user.gender === 'female';
     if (womenOnly && !user.womenVerified) fail(403, 'Frauen-Gruppen koennen nur verifizierte Frauen erstellen.');
-    if (menOnly && user.gender !== 'male') fail(403, 'Männer-Gruppen können nur Männer erstellen.', { code: 'GENDER_RESTRICTED' });
+    if (!womenOnly && user.gender !== 'male') fail(403, 'Bitte waehle zuerst dein Geschlecht.', { code: 'GENDER_RESTRICTED' });
     const cfgSet = readGroupConfig(body, ctx.storage);
+    if (cfgSet.maxMembers === undefined) cfgSet.maxMembers = GROUP_MAX_MEMBERS;
     const chat = {
       ...cfgSet,
       womenOnly,
-      genderRestriction: womenOnly ? 'female' : menOnly ? 'male' : 'all',
+      genderRestriction: womenOnly ? 'female' : 'male',
       _id: newId(), type: 'group', system: false, name, description, icon, ownerId: user._id,
       isPublic: bool(body.isPublic, true), inviteCode: newId().slice(0, 10), pinned: null,
       lastMessage: null, lastMessageAt: now(), createdAt: now()
@@ -363,6 +406,7 @@ export function registerChatRoutes(r) {
     if (cfg.joinMode === 'approval' && !viaInvite) {
       const ex = await db.collection('joinRequests').findOne({ chatId: chat._id, userId: user._id, status: 'pending' });
       if (!ex) {
+        if (cfg.joinQuestion && !String(body.message || '').trim()) fail(400, 'Bitte beantworte die Frage des Gruppen-Teams.', { code: 'ANSWER_REQUIRED' });
         rateLimit('joinreq:' + user._id, 20, 3600000);
         await db.collection('joinRequests').insertOne({ _id: newId(), chatId: chat._id, userId: user._id, status: 'pending', message: str(body.message || '', { max: 300, field: 'Nachricht' }), createdAt: now() });
       }
@@ -544,7 +588,7 @@ export function registerChatRoutes(r) {
     if (set.maxMembers && set.maxMembers < (await memberCount(db, chat._id))) fail(400, 'Das Limit ist kleiner als die aktuelle Mitgliederzahl.');
     await db.collection('chats').updateOne({ _id: chat._id }, { $set: set });
     // Alte Bilder aufraeumen, wenn sie ersetzt oder entfernt wurden
-    for (const k of ['banner', 'iconImage']) {
+    for (const k of ['banner', 'iconImage', 'wallpaper']) {
       if (set[k] !== undefined && chat[k] && chat[k].publicId && (!set[k] || set[k].publicId !== chat[k].publicId)) ctx.storage.destroy(chat[k].publicId, 'image');
     }
     if (set.name && set.name !== chat.name) await systemMessage(db, chat, `${user.name} hat die Gruppe in „${set.name}“ umbenannt.`);
@@ -634,6 +678,7 @@ export function registerChatRoutes(r) {
       if (me.mutedUntil && me.mutedUntil > now()) fail(403, 'Ein Admin hat dich in dieser Gruppe stummgeschaltet.', { code: 'SILENCED' });
       if (!isAdmin(me)) {
         if (cfg.whoCanPost === 'admins') fail(403, 'In dieser Gruppe duerfen nur Admins schreiben.', { code: 'ADMINS_ONLY' });
+        if (!cfg.allowLinks && /(https?:\/\/|www\.)\S+/i.test(String(body.text || '') + ' ' + String((body.poll && body.poll.question) || ''))) fail(403, 'In dieser Gruppe sind Links nicht erlaubt.', { code: 'LINKS_OFF' });
         if (body.media && !cfg.allowMedia) fail(403, 'In dieser Gruppe sind Fotos, Videos, Dateien und Sprachnachrichten ausgeschaltet.', { code: 'MEDIA_OFF' });
         if (body.poll && !cfg.allowPolls) fail(403, 'In dieser Gruppe sind Umfragen ausgeschaltet.', { code: 'POLLS_OFF' });
         if (cfg.slowMode > 0) {
@@ -724,6 +769,8 @@ export function registerChatRoutes(r) {
     const msg = await db.collection('messages').findOne({ _id: params.id });
     if (!msg || msg.deletedForAll) fail(404, 'Nachricht nicht gefunden.');
     await getMembership(db, msg.chatId, user._id);
+    const rc = await db.collection('chats').findOne({ _id: msg.chatId }, { projection: { type: 1, system: 1, allowReactions: 1 } });
+    if (rc && rc.type === 'group' && !rc.system && rc.allowReactions === false) fail(403, 'In dieser Gruppe sind Reaktionen ausgeschaltet.', { code: 'REACTIONS_OFF' });
     const had = (msg.reactions || []).find((x) => x.userId === user._id);
     const reactions = (msg.reactions || []).filter((x) => x.userId !== user._id);
     if (!had || had.emoji !== body.emoji) reactions.push({ userId: user._id, emoji: body.emoji });

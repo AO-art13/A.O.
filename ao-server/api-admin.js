@@ -157,6 +157,7 @@ export function registerAdminRoutes(r) {
       if (g.type === 'video') { const v = await db.collection('videos').findOne({ _id: g.targetId }); if (v) { const a = await db.collection('users').findOne({ _id: v.authorId }); target = { title: v.title, kind: v.kind, visibility: v.visibility, underReview: !!v.underReview, mediaUrl: v.mediaUrl, thumbnailUrl: v.thumbnailUrl, author: userCard(a) }; } }
       if (g.type === 'comment') { const c = await db.collection('comments').findOne({ _id: g.targetId }); if (c) { const a = await db.collection('users').findOne({ _id: c.userId }); target = { text: c.text, voice: c.voice ? { url: c.voice.url, duration: c.voice.duration } : null, author: userCard(a) }; } }
       if (g.type === 'user') { const u = await db.collection('users').findOne({ _id: g.targetId }); if (u) target = { author: userCard(u), suspended: !!u.suspended }; }
+      if (g.type === 'group') { const c = await db.collection('chats').findOne({ _id: g.targetId }); if (c) { const a = c.ownerId ? await db.collection('users').findOne({ _id: c.ownerId }) : null; target = { title: c.name, text: c.description || '', author: a ? userCard(a) : null }; } }
       items.push({ type: g.type, targetId: g.targetId, count: g.reporters.size, reasons: g.reasons, notes: g.notes, latestAt: g.latestAt, target });
     }
     items.sort((a, b) => (b.target && b.target.underReview ? 1 : 0) - (a.target && a.target.underReview ? 1 : 0) || b.count - a.count);
@@ -168,7 +169,7 @@ export function registerAdminRoutes(r) {
     const me = staff(ctx); const { db, body } = ctx;
     const type = String(body.type || ''), targetId = String(body.targetId || '');
     const action = body.action === 'remove' ? 'remove' : 'dismiss';
-    if (!['video', 'comment', 'user'].includes(type)) fail(400, 'Unbekannte Meldungsart.');
+    if (!['video', 'comment', 'user', 'group'].includes(type)) fail(400, 'Unbekannte Meldungsart.');
     if (type === 'video') {
       const v = await db.collection('videos').findOne({ _id: targetId });
       if (v && action === 'dismiss' && v.underReview) await db.collection('videos').updateOne({ _id: v._id }, { $set: { underReview: false, visibility: v.prevVisibility || 'public' }, $unset: { prevVisibility: '', reviewAt: '' } });
@@ -176,6 +177,10 @@ export function registerAdminRoutes(r) {
         try { await ctx.storage.destroy(v.mediaPublicId, v.resourceType); if (v.thumbnailPublicId) await ctx.storage.destroy(v.thumbnailPublicId, 'image'); } catch { /* egal */ }
         await Promise.all(['videos', 'comments', 'reactions', 'views', 'adviews'].map((n) => db.collection(n).deleteMany(n === 'videos' ? { _id: v._id } : { videoId: v._id })));
       }
+    }
+    if (type === 'group' && action === 'remove') {
+      const gc = await db.collection('chats').findOne({ _id: targetId, type: 'group' });
+      if (gc && !gc.system) { await db.collection('chats').deleteOne({ _id: gc._id }); await Promise.all(['memberships', 'messages', 'joinRequests'].map((n) => db.collection(n).deleteMany({ chatId: gc._id }))); }
     }
     if (type === 'comment' && action === 'remove') await db.collection('comments').deleteOne({ _id: targetId });
     if (type === 'user' && action === 'remove') {

@@ -13,7 +13,7 @@ export function registerReportRoutes(r) {
   r.post('/api/reports', async (ctx) => {
     const { db, user, body } = ctx;
     rateLimit('report:' + user._id, 30, 3600000);
-    const type = oneOf(body.type, ['video', 'comment', 'user'], null);
+    const type = oneOf(body.type, ['video', 'comment', 'user', 'group'], null);
     if (!type) fail(400, 'Unbekannte Meldungsart.');
     const reason = oneOf(body.reason, REPORT_REASONS, null);
     if (!reason) fail(400, 'Bitte einen Grund waehlen.');
@@ -24,6 +24,13 @@ export function registerReportRoutes(r) {
     if (type === 'video') { const v = await db.collection('videos').findOne({ _id: targetId }); if (!v) fail(404, 'Beitrag nicht gefunden.'); targetUserId = v.authorId; }
     if (type === 'comment') { const c = await db.collection('comments').findOne({ _id: targetId }); if (!c || (c.section === 'women' && !user.womenVerified)) fail(404, 'Kommentar nicht gefunden.'); targetUserId = c.userId; }
     if (type === 'user') { const u = await db.collection('users').findOne({ _id: targetId }, { projection: { _id: 1 } }); if (!u) fail(404, 'Profil nicht gefunden.'); targetUserId = u._id; }
+    if (type === 'group') {
+      const g = await db.collection('chats').findOne({ _id: targetId, type: 'group' });
+      if (!g || g.system) fail(404, 'Gruppe nicht gefunden.');
+      const mem = await db.collection('memberships').findOne({ chatId: g._id, userId: user._id });
+      if (!mem && !(g.isPublic && (g.womenOnly ? user.womenVerified : g.genderRestriction === 'male' ? user.gender === 'male' : false))) fail(404, 'Gruppe nicht gefunden.');
+      targetUserId = g.ownerId || null;
+    }
     if (targetUserId === user._id) fail(400, 'Eigene Inhalte kannst du nicht melden.');
 
     // Jeder Nutzer zaehlt pro Ziel nur einmal (Schutz vor Mehrfach-Meldungen)
