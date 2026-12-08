@@ -110,7 +110,7 @@ export function registerVideoRoutes(r) {
   // Upload vorbereiten (signiert den direkten Upload zum Speicher)
   r.post('/api/uploads/sign', async (ctx) => {
     rateLimit('sign:' + ctx.user._id, 60, 600000);
-    const kind = oneOf(ctx.body.kind, ['video', 'audio', 'image'], null);
+    const kind = oneOf(ctx.body.kind, ['video', 'audio', 'image', 'file'], null);
     if (!kind) fail(400, 'Unbekannter Dateityp.');
     return ctx.storage.signUpload(kind);
   }, { auth: true });
@@ -118,7 +118,7 @@ export function registerVideoRoutes(r) {
   // Nur im lokalen Testmodus: Datei direkt auf den Server laden
   r.put('/api/uploads/local', async (ctx) => {
     if (ctx.storage.provider !== 'local') fail(404, 'Nicht verfuegbar.');
-    const kind = oneOf(ctx.query.kind, ['video', 'audio', 'image'], null);
+    const kind = oneOf(ctx.query.kind, ['video', 'audio', 'image', 'file'], null);
     if (!kind) fail(400, 'Unbekannter Dateityp.');
     const buf = await readBody(ctx.req, ctx.storage.limits[kind] + 1024);
     const ext = String(ctx.req.headers['x-file-name'] || '').split('.').pop();

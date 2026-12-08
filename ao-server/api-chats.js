@@ -115,7 +115,7 @@ function messageOut(m, viewer, usersMap) {
     replyTo: m.replyTo && !m.deletedForAll ? m.replyTo : null,
     reactions: Object.values(reactions)
   };
-  if (m.media && !m.deletedForAll) out.media = { kind: m.media.kind, url: m.media.url, duration: m.media.duration };
+  if (m.media && !m.deletedForAll) out.media = { kind: m.media.kind, url: m.media.url, duration: m.media.duration, name: m.media.name, size: m.media.size };
   if (m.poll && !m.deletedForAll) {
     const total = m.poll.options.reduce((s, o) => s + o.votes.length, 0);
     out.poll = { question: m.poll.question, total, options: m.poll.options.map((o) => ({ text: o.text, votes: o.votes.length, mine: o.votes.includes(viewer._id) })) };
@@ -430,14 +430,14 @@ export function registerChatRoutes(r) {
       msg.poll = { question, options: options.map((t) => ({ text: t, votes: [] })) };
     } else if (body.media) {
       // Anhang: Foto, Video oder Sprachnachricht (optional mit Text darunter)
-      const kind = oneOf(body.media.kind, ['image', 'video', 'audio'], null);
+      const kind = oneOf(body.media.kind, ['image', 'video', 'audio', 'file'], null);
       if (!kind) fail(400, 'Unbekannter Anhang.');
       ctx.storage.assertOwnMedia(body.media);
       const dur = Number(body.media.duration);
       if (kind === 'audio' && !(dur > 0 && dur <= CHAT_VOICE_MAX_SECONDS + 1)) fail(400, 'Sprachnachrichten dauern hoechstens 5 Minuten.');
       msg.type = kind;
       msg.text = str(body.text || '', { max: 2000, min: 0, field: 'Nachricht' });
-      msg.media = { url: body.media.url, publicId: body.media.publicId, resourceType: body.media.resourceType || (kind === 'image' ? 'image' : 'video'), kind, duration: Number.isFinite(dur) ? Math.round(dur * 10) / 10 : null };
+      msg.media = { url: body.media.url, publicId: body.media.publicId, resourceType: kind === 'file' ? 'raw' : (body.media.resourceType || (kind === 'image' ? 'image' : 'video')), kind, name: kind === 'file' ? String(body.media.name || 'Datei').replace(/[\u0000-\u001f<>]/g, '').slice(0, 120) : undefined, size: kind === 'file' && Number(body.media.size) > 0 ? Math.round(Number(body.media.size)) : undefined, duration: Number.isFinite(dur) ? Math.round(dur * 10) / 10 : null };
     } else {
       msg.text = str(body.text, { max: 2000, min: 1, field: 'Nachricht' });
     }
@@ -591,6 +591,7 @@ function previewOf(m) {
   if (m.type === 'image') return ('📷 ' + (m.text || 'Foto')).slice(0, 120);
   if (m.type === 'video') return ('🎬 ' + (m.text || 'Video')).slice(0, 120);
   if (m.type === 'audio') return '🎤 Sprachnachricht';
+  if (m.type === 'file') return ('📎 ' + ((m.media && m.media.name) || m.text || 'Datei')).slice(0, 120);
   return String(m.text || '').slice(0, 120);
 }
 

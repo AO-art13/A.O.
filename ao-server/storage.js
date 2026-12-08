@@ -12,7 +12,8 @@ import { HttpError, newId } from './core.js';
 const LIMITS = {
   video: 100 * 1024 * 1024, // Cloudinary Free: max. 100 MB pro Video
   audio: 100 * 1024 * 1024,
-  image: 10 * 1024 * 1024
+  image: 10 * 1024 * 1024,
+  file: 10 * 1024 * 1024 // Dokumente (PDF, Word, ZIP …): Cloudinary Free erlaubt max. 10 MB
 };
 
 function parseCloudinaryUrl(url) {
@@ -27,7 +28,7 @@ function cloudinarySignature(params, secret) {
 }
 
 // Cloudinary behandelt Audio als Ressourcentyp "video"
-const resourceTypeFor = (kind) => (kind === 'image' ? 'image' : 'video');
+const resourceTypeFor = (kind) => (kind === 'image' ? 'image' : kind === 'file' ? 'raw' : 'video');
 
 export function createStorage({ cloudinaryUrl, localDir, publicBaseUrl }) {
   const cloud = parseCloudinaryUrl(cloudinaryUrl);
@@ -86,7 +87,7 @@ export function createStorage({ cloudinaryUrl, localDir, publicBaseUrl }) {
           const timestamp = Math.floor(Date.now() / 1000);
           const params = { invalidate: 'true', public_id: publicId, timestamp };
           const body = new URLSearchParams({ ...params, api_key: cloud.apiKey, signature: cloudinarySignature(params, cloud.apiSecret) });
-          const type = resourceType === 'image' ? 'image' : 'video';
+          const type = resourceType === 'image' ? 'image' : resourceType === 'raw' ? 'raw' : 'video';
           await fetch(`https://api.cloudinary.com/v1_1/${cloud.cloudName}/${type}/destroy`, { method: 'POST', body });
         } else if (useLocal && publicId.startsWith('local/')) {
           const file = path.join(localDir, path.basename(publicId));
