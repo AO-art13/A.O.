@@ -1,0 +1,204 @@
+// ─────────────────────────────────────────────────────────────
+//  Merken, Reposts, Stories, Audioanrufe, verlaufseintrag loeschen
+// ─────────────────────────────────────────────────────────────
+import { now, newId, fail, str, rateLimit, oneOf } from './core.js';
+import { notify, loadUsersMap, canViewProfile, isFollowing } from './api-users.js';
+import { assertCanDm } from './api-chats.js';
+import { userCard } from './model.js';
+
+const STORY_TTL_MS = 24 * 3600 * 1000;
+const CALL_RING_MS = 45 * 1000;
+const iso = (ms) => new Date(ms).toISOString();
+
+async function visibleVideo(ctx, id) {
+  const v = await ctx.db.collection('videos').findOne({ _id: id });
+  if (!v || (v.visibility === 'private' && (!ctx.user || ctx.user._id !== v.authorId))) fail(404, 'Dieser Beitrag existiert nicht (mehr).');
+  return v;
+}
+
+export function registerSocialRoutes(r) {
+  // ── Merken (gespeicherte Videos) ──
+  r.post('/api/videos/:id/save', async (ctx) => {
+    const v = await visibleVideo(ctx, ctx.params.id);
+    await ctx.db.collection('saves').updateOne({ _id: ctx.user._id + ':' + v._id }, { $set: { userId: ctx.user._id, videoId: v._id, createdAt: now() } }, { upsert: true });
+    return { saved: true };
+  }, { auth: true });
+  r.delete('/api/videos/:id/save', async (ctx) => {
+    await ctx.db.collection('saves').deleteOne({ _id: ctx.user._id + ':' + ctx.params.id });
+    return { saved: false };
+  }, { auth: true });
+  r.get('/api/me/saved', async (ctx) => {
+    const rows = await ctx.db.collection('saves').find({ userId: ctx.user._id }).sort({ createdAt: -1 }).limit(60).toArray();
+    return { videoIds: rows.map((x) => x.videoId) };
+  }, { auth: true });
+
+  // ── Reposts ──
+  r.post('/api/videos/:id/repost', async (ctx) => {
+    const { db, user } = ctx;
+    rateLimit('repost:' + user._id, 60, 3600000);
+    const v = await visibleVideo(ctx, ctx.params.id);
+    if (v.visibility !== 'public') fail(403, 'Nur oeffentliche Beitraege koennen geteilt werden.');
+    if (v.authorId === user._id) fail(400, 'Du kannst deinen eigenen Beitrag nicht reposten.');
+    const id = user._id + ':' + v._id;
+    const had = await db.collection('reposts').findOne({ _id: id });
+    if (!had) {
+      await db.collection('reposts').insertOne({ _id: id, userId: user._id, videoId: v._id, createdAt: now() });
+      await db.collection('videos').updateOne({ _id: v._id }, { $inc: { reposts: 1 } });
+      await notify(db, v.authorId, 'repost', user, { videoId: v._id, title: v.title });
+    }
+    return { reposted: true };
+  }, { auth: true });
+  r.delete('/api/videos/:id/repost', async (ctx) => {
+    const del = await ctx.db.collection('reposts').deleteOne({ _id: ctx.user._id + ':' + ctx.params.id });
+    if (del.deletedCount) await ctx.db.collection('videos').updateOne({ _id: ctx.params.id }, { $inc: { reposts: -1 } });
+    return { reposted: false };
+  }, { auth: true });
+  r.get('/api/users/:id/reposts', async (ctx) => {
+    const { db, user } = ctx;
+    const owner = await db.collection('users').findOne({ _id: ctx.params.id });
+    if (!owner || !(await canViewProfile(db, user, owner))) return { videoIds: [] };
+    const rows = await db.collection('reposts').find({ userId: owner._id }).sort({ createdAt: -1 }).limit(60).toArray();
+    return { videoIds: rows.map((x) => x.videoId) };
+  });
+  // Mein Status zu einem Beitrag (gemerkt / repostet)
+  r.get('/api/videos/:id/mystate', async (ctx) => {
+    const k = ctx.user._id + ':' + ctx.params.id;
+    const [s, rp] = await Promise.all([ctx.db.collection('saves').findOne({ _id: k }), ctx.db.collection('reposts').findOne({ _id: k })]);
+    return { saved: !!s, reposted: !!rp };
+  }, { auth: true });
+
+  // ── Einzelnen Verlaufseintrag loeschen ──
+  r.delete('/api/me/history/:videoId', async (ctx) => {
+    await ctx.db.collection('views').updateMany({ userId: ctx.user._id, videoId: ctx.params.videoId }, { $set: { userId: null } });
+    return { ok: true };
+  }, { auth: true });
+
+  // ── Stories (24 Stunden sichtbar) ──
+  r.post('/api/stories', async (ctx) => {
+    const { db, user, body, storage } = ctx;
+    rateLimit('story:' + user._id, 30, 3600000);
+    const media = body.media || {};
+    storage.assertOwnMedia(media);
+    const mediaType = oneOf(media.mediaType, ['image', 'video'], 'image');
+    const story = {
+      _id: newId(), authorId: user._id, media: { url: media.url, publicId: media.publicId, mediaType },
+      caption: str(body.caption || '', { max: 200, field: 'Text' }), createdAt: now(), expiresAt: iso(Date.now() + STORY_TTL_MS), viewers: []
+    };
+    await db.collection('stories').insertOne(story);
+    return { id: story._id };
+  }, { auth: true });
+
+  r.get('/api/stories', async (ctx) => {
+    const { db, user } = ctx;
+    const nowIso = now();
+    const follows = await db.collection('follows').find({ followerId: user._id }).toArray();
+    const authorIds = [user._id, ...follows.map((f) => f.followingId)];
+    const all = await db.collection('stories').find({ authorId: { $in: authorIds } }).sort({ createdAt: 1 }).toArray();
+    const live = all.filter((s) => s.expiresAt > nowIso);
+    const map = await loadUsersMap(db, [...new Set(live.map((s) => s.authorId))]);
+    const groups = new Map();
+    for (const s of live) {
+      const a = map.get(s.authorId); if (!a) continue;
+      if ((a.blockedIds || []).includes(user._id) || (user.blockedIds || []).includes(a._id)) continue;
+      if (a._id !== user._id && !(await canViewProfile(db, user, a))) continue;
+      if (!groups.has(a._id)) groups.set(a._id, { author: userCard(a), items: [], allSeen: true });
+      const g = groups.get(a._id);
+      const seen = (s.viewers || []).includes(user._id);
+      if (!seen) g.allSeen = false;
+      g.items.push({ id: s._id, media: s.media, caption: s.caption, createdAt: s.createdAt, expiresAt: s.expiresAt, seen, views: a._id === user._id ? (s.viewers || []).length : undefined });
+    }
+    const out = [...groups.values()].sort((a, b) => (a.author.id === user._id ? -1 : b.author.id === user._id ? 1 : (a.allSeen - b.allSeen)));
+    // Abgelaufene Stories nebenbei aufraeumen
+    const dead = all.filter((s) => s.expiresAt <= nowIso && s.expiresAt < iso(Date.now() - 6 * 3600 * 1000));
+    for (const s of dead.slice(0, 20)) { try { ctx.storage.destroy(s.media.publicId, s.media.mediaType === 'video' ? 'video' : 'image'); } catch { /* egal */ } await db.collection('stories').deleteOne({ _id: s._id }); }
+    return { stories: out };
+  }, { auth: true });
+
+  r.post('/api/stories/:id/view', async (ctx) => {
+    const s = await ctx.db.collection('stories').findOne({ _id: ctx.params.id });
+    if (!s) return { ok: true };
+    if (s.authorId !== ctx.user._id && !(s.viewers || []).includes(ctx.user._id)) await ctx.db.collection('stories').updateOne({ _id: s._id }, { $set: { viewers: [...(s.viewers || []), ctx.user._id].slice(-500) } });
+    return { ok: true };
+  }, { auth: true });
+
+  r.delete('/api/stories/:id', async (ctx) => {
+    const s = await ctx.db.collection('stories').findOne({ _id: ctx.params.id });
+    if (!s || s.authorId !== ctx.user._id) fail(404, 'Story nicht gefunden.');
+    try { ctx.storage.destroy(s.media.publicId, s.media.mediaType === 'video' ? 'video' : 'image'); } catch { /* egal */ }
+    await ctx.db.collection('stories').deleteOne({ _id: s._id });
+    return { ok: true };
+  }, { auth: true });
+
+  // ── Audioanrufe (WebRTC, Signalisierung ueber den Server) ──
+  const callOut = (c, me, map) => {
+    const peerId = c.callerId === me ? c.calleeId : c.callerId;
+    return { id: c._id, state: c.state, incoming: c.calleeId === me, peer: userCard(map.get(peerId)), startedAt: c.answeredAt || null, endReason: c.endReason || null };
+  };
+  const activeCallOf = async (db, uid) => {
+    const cutoff = iso(Date.now() - CALL_RING_MS);
+    const list = await db.collection('calls').find({ $or: [{ callerId: uid }, { calleeId: uid }], state: { $in: ['ringing', 'active'] } }).sort({ createdAt: -1 }).limit(5).toArray();
+    for (const c of list) {
+      if (c.state === 'ringing' && c.createdAt < cutoff) { await db.collection('calls').updateOne({ _id: c._id }, { $set: { state: 'ended', endReason: 'missed', endedAt: now() } }); continue; }
+      return c;
+    }
+    return null;
+  };
+
+  r.post('/api/calls', async (ctx) => {
+    const { db, user, body } = ctx;
+    rateLimit('call:' + user._id, 20, 600000);
+    const to = await db.collection('users').findOne({ _id: String(body.to || '') });
+    if (!to || to._id === user._id) fail(404, 'Nutzer nicht gefunden.');
+    await assertCanDm(db, user, to);
+    if (await activeCallOf(db, user._id)) fail(409, 'Du bist bereits in einem Anruf.', { code: 'BUSY' });
+    if (await activeCallOf(db, to._id)) fail(409, `${to.name} telefoniert gerade.`, { code: 'BUSY' });
+    const call = { _id: newId(), callerId: user._id, calleeId: to._id, state: 'ringing', signals: [], createdAt: now() };
+    await db.collection('calls').insertOne(call);
+    return { id: call._id };
+  }, { auth: true });
+
+  // Abfrage: eingehender/aktueller Anruf plus neue Signale (since = letzte gesehene Nummer)
+  r.get('/api/calls/poll', async (ctx) => {
+    const { db, user, query } = ctx;
+    let c = await activeCallOf(db, user._id);
+    if (!c && query.id) {
+      const last = await db.collection('calls').findOne({ _id: String(query.id) });
+      if (last && (last.callerId === user._id || last.calleeId === user._id)) c = last;   // Ende mitbekommen
+    }
+    if (!c) return { call: null, signals: [], last: 0 };
+    const map = await loadUsersMap(db, [c.callerId, c.calleeId]);
+    const since = parseInt(query.since || '0', 10) || 0;
+    const sigs = (c.signals || []).filter((s) => s.to === user._id && s.n > since);
+    return { call: callOut(c, user._id, map), signals: sigs.map((s) => ({ n: s.n, type: s.type, data: s.data })), last: (c.signals || []).length ? c.signals[c.signals.length - 1].n : 0 };
+  }, { auth: true });
+
+  r.post('/api/calls/:id/answer', async (ctx) => {
+    const c = await ctx.db.collection('calls').findOne({ _id: ctx.params.id });
+    if (!c || c.calleeId !== ctx.user._id || c.state !== 'ringing') fail(404, 'Anruf nicht mehr verfuegbar.');
+    await ctx.db.collection('calls').updateOne({ _id: c._id }, { $set: { state: 'active', answeredAt: now() } });
+    return { ok: true };
+  }, { auth: true });
+
+  r.post('/api/calls/:id/signal', async (ctx) => {
+    const { db, user, body } = ctx;
+    const c = await db.collection('calls').findOne({ _id: ctx.params.id });
+    if (!c || (c.callerId !== user._id && c.calleeId !== user._id) || c.state === 'ended') fail(404, 'Anruf nicht mehr verfuegbar.');
+    const type = oneOf(body.type, ['offer', 'answer', 'ice'], null);
+    if (!type) fail(400, 'Ungueltiges Signal.');
+    const data = JSON.stringify(body.data || {}).slice(0, 20000);
+    const sigs = c.signals || [];
+    sigs.push({ n: (sigs.length ? sigs[sigs.length - 1].n : 0) + 1, to: c.callerId === user._id ? c.calleeId : c.callerId, type, data: JSON.parse(data) });
+    await db.collection('calls').updateOne({ _id: c._id }, { $set: { signals: sigs.slice(-200) } });
+    return { ok: true };
+  }, { auth: true });
+
+  r.post('/api/calls/:id/end', async (ctx) => {
+    const c = await ctx.db.collection('calls').findOne({ _id: ctx.params.id });
+    if (!c || (c.callerId !== ctx.user._id && c.calleeId !== ctx.user._id)) fail(404, 'Anruf nicht gefunden.');
+    if (c.state !== 'ended') {
+      const reason = c.state === 'ringing' ? (c.callerId === ctx.user._id ? 'cancelled' : 'declined') : 'hangup';
+      await ctx.db.collection('calls').updateOne({ _id: c._id }, { $set: { state: 'ended', endReason: reason, endedAt: now() } });
+    }
+    return { ok: true };
+  }, { auth: true });
+}

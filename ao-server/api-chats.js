@@ -213,7 +213,7 @@ export async function systemMessage(db, chat, text) {
 function dmKey(a, b) { return [a, b].sort().join(':'); }
 
 // Darf "sender" an "recipient" eine Privatnachricht schicken?
-async function assertCanDm(db, sender, recipient) {
+export async function assertCanDm(db, sender, recipient) {
   if ((recipient.blockedIds || []).includes(sender._id)) fail(403, 'Diese Person kann keine Nachrichten von dir empfangen.');
   if ((sender.blockedIds || []).includes(recipient._id)) fail(403, 'Du hast diese Person blockiert. Hebe die Blockierung in den Einstellungen auf.');
   const perm = mergeSettings(recipient.settings).privacy.messagePermission;

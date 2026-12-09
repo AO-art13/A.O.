@@ -24,6 +24,7 @@ import { registerAdminRoutes } from './api-admin.js';
 import { registerShopRoutes } from './api-shop.js';
 import { registerReportRoutes } from './api-reports.js';
 import { registerVerifyRoutes } from './api-verify.js';
+import { registerSocialRoutes } from './api-social.js';
 import { mailEnabled, debugOutbox } from './mailer.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -109,6 +110,7 @@ async function main() {
   registerShopRoutes(router);
   registerReportRoutes(router);
   registerVerifyRoutes(router);
+  registerSocialRoutes(router);
 
   const lastSeenWrites = new Map();
 
