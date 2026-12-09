@@ -5,7 +5,7 @@ import { createHmac } from 'node:crypto';
 import { dmChatFor, systemMessage } from './api-chats.js';
 import { pushToUser } from './api-push.js';
 import { now, newId, fail, str, rateLimit, oneOf } from './core.js';
-import { notify, loadUsersMap, canViewProfile, isFollowing } from './api-users.js';
+import { notify, loadUsersMap, canViewProfile } from './api-users.js';
 import { assertCanDm } from './api-chats.js';
 import { userCard } from './model.js';
 

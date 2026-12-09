@@ -195,6 +195,10 @@ export function registerVideoRoutes(r) {
 
   r.get('/api/videos/:id', async (ctx) => {
     const v = await loadVideo(ctx);
+    if (!ctx.user || ctx.user._id !== v.authorId) {
+      const owner = await ctx.db.collection('users').findOne({ _id: v.authorId });
+      if (owner && !(await canViewProfile(ctx.db, ctx.user, owner))) fail(404, 'Dieser Beitrag ist nicht verfuegbar.');
+    }
     const [out] = await withAuthors(ctx.db, [v], ctx.user);
     if (!out) fail(404, 'Dieser Beitrag ist nicht verfuegbar.');
     return { video: out };
