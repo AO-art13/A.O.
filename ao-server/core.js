@@ -50,7 +50,11 @@ export async function readBody(req, limitBytes) {
 export async function readJson(req) {
   const raw = await readBody(req, 1024 * 1024);
   if (!raw.length) return {};
-  try { return JSON.parse(raw.toString('utf8')); } catch { throw new HttpError(400, 'Ungueltiges JSON.'); }
+  let v;
+  try { v = JSON.parse(raw.toString('utf8')); } catch { throw new HttpError(400, 'Ungueltiges JSON.'); }
+  // Handler erwarten ein Objekt: null, Zahlen, Texte und Listen sind keine gueltigen Anfragekoerper
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) throw new HttpError(400, 'Ungueltiger Anfragekoerper.');
+  return v;
 }
 
 // ── Kleiner Router mit Pfad-Parametern (/api/videos/:id) ──
