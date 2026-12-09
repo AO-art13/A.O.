@@ -9,7 +9,7 @@ import zlib from 'zlib';
 import { now, newId, fail, str, bool, intParam } from './core.js';
 import { corsHeaders } from './core.js';
 import { streamBackup } from './backup.js';
-import { userCard, searchRegex } from './model.js';
+import { userCard, searchRegex, ONLINE_WINDOW_MS } from './model.js';
 import { removeFromWomenChats } from './api-verify.js';
 
 const OWNER = String(process.env.OWNER_USERNAME || 'berhanor').toLowerCase();
@@ -89,7 +89,12 @@ export function registerAdminRoutes(r) {
     ]);
     const recent = await db.collection('users').find({}).sort({ createdAt: -1 }).limit(8).toArray();
     const bk = await db.collection('meta').findOne({ _id: 'backup' });
-    return { counts: { users, videos, comments, chats, messages, suspended, openReports, underReview }, recentUsers: recent.map(userCard), lastBackupAt: bk ? bk.at : null, dbKind: ctx.config.dbKind || '' };
+    const staffUsers = (await db.collection('users').find({ $or: [{ moderator: true }, { usernameLower: OWNER }] }).toArray()).filter((u) => isOwner(u) || u.moderator);
+    const admins = staffUsers.map((u) => {
+      const seen = u.lastSeenAt || null;
+      return { ...userCard(u), owner: isOwner(u), online: !!seen && Date.now() - Date.parse(seen) < ONLINE_WINDOW_MS, lastSeenAt: seen };
+    }).sort((a, b) => (b.owner - a.owner) || (b.online - a.online) || String(b.lastSeenAt || '').localeCompare(String(a.lastSeenAt || '')));
+    return { admins, counts: { users, videos, comments, chats, messages, suspended, openReports, underReview }, recentUsers: recent.map(userCard), lastBackupAt: bk ? bk.at : null, dbKind: ctx.config.dbKind || '' };
   }, { auth: true });
 
   // Datensicherung herunterladen (gepackte Textdatei, nur Betreiber)
