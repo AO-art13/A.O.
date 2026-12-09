@@ -204,13 +204,27 @@ export async function memberCount(db, chatId) {
   return db.collection('memberships').countDocuments({ chatId });
 }
 
-export async function systemMessage(db, chat, text) {
-  const msg = { _id: newId(), chatId: chat._id, type: 'system', senderId: null, text, reactions: [], hiddenFor: [], createdAt: now(), updatedAt: now() };
+export async function systemMessage(db, chat, text, extra) {
+  const msg = { _id: newId(), chatId: chat._id, type: 'system', senderId: null, text, reactions: [], hiddenFor: [], createdAt: now(), updatedAt: now(), ...(extra || {}) };
   await db.collection('messages').insertOne(msg);
   await db.collection('chats').updateOne({ _id: chat._id }, { $set: { lastMessage: { text, senderName: '', senderId: null, type: 'system' }, lastMessageAt: msg.createdAt } });
 }
 
 function dmKey(a, b) { return [a, b].sort().join(':'); }
+
+// Privatchat zweier Nutzer holen oder anlegen; beide Seiten sichtbar machen (fuer Anruf-Eintraege)
+export async function dmChatFor(db, userA, userB) {
+  const key = dmKey(userA._id, userB._id);
+  let chat = await db.collection('chats').findOne({ dmKey: key });
+  if (!chat) {
+    chat = { _id: newId(), type: 'dm', dmKey: key, memberIds: [userA._id, userB._id], pinned: null, lastMessage: null, lastMessageAt: now(), createdAt: now() };
+    await db.collection('chats').insertOne(chat);
+    await addMember(db, chat._id, userA._id, 'member');
+    await addMember(db, chat._id, userB._id, 'member');
+  }
+  await db.collection('memberships').updateMany({ chatId: chat._id }, { $set: { hidden: false } });
+  return chat;
+}
 
 // Darf "sender" an "recipient" eine Privatnachricht schicken?
 export async function assertCanDm(db, sender, recipient) {
@@ -246,6 +260,7 @@ function messageOut(m, viewer, usersMap) {
     replyTo: m.replyTo && !m.deletedForAll ? m.replyTo : null,
     reactions: Object.values(reactions)
   };
+  if (m.call) out.call = m.call;
   if (m.media && !m.deletedForAll) out.media = { kind: m.media.kind, url: m.media.url, duration: m.media.duration, name: m.media.name, size: m.media.size };
   if (m.poll && !m.deletedForAll) {
     const total = m.poll.options.reduce((s, o) => s + o.votes.length, 0);

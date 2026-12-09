@@ -2,6 +2,7 @@
 //  Merken, Reposts, Stories, Audioanrufe, verlaufseintrag loeschen
 // ─────────────────────────────────────────────────────────────
 import { createHmac } from 'node:crypto';
+import { dmChatFor, systemMessage } from './api-chats.js';
 import { now, newId, fail, str, rateLimit, oneOf } from './core.js';
 import { notify, loadUsersMap, canViewProfile, isFollowing } from './api-users.js';
 import { assertCanDm } from './api-chats.js';
@@ -135,11 +136,25 @@ export function registerSocialRoutes(r) {
     const peerId = c.callerId === me ? c.calleeId : c.callerId;
     return { id: c._id, state: c.state, incoming: c.calleeId === me, peer: userCard(map.get(peerId)), startedAt: c.answeredAt || null, endReason: c.endReason || null };
   };
+  // Eintrag im Privatchat: wer wen angerufen hat und wie es ausging (einmal pro Anruf)
+  const logCall = async (db, c, reason) => {
+    try {
+      if (await db.collection('messages').findOne({ 'call.id': c._id })) return;
+      const [caller, callee] = await Promise.all([db.collection('users').findOne({ _id: c.callerId }), db.collection('users').findOne({ _id: c.calleeId })]);
+      if (!caller || !callee) return;
+      const chat = await dmChatFor(db, caller, callee);
+      const kind = c.answeredAt ? 'ended' : reason === 'declined' ? 'declined' : reason === 'cancelled' ? 'cancelled' : 'missed';
+      const seconds = c.answeredAt ? Math.max(0, Math.round((Date.now() - Date.parse(c.answeredAt)) / 1000)) : 0;
+      const text = kind === 'ended' ? `Audioanruf, ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')} Min.` : kind === 'declined' ? 'Anruf abgelehnt' : kind === 'cancelled' ? 'Anruf abgebrochen' : 'Verpasster Anruf';
+      await systemMessage(db, chat, text, { call: { id: c._id, kind, callerId: c.callerId, seconds } });
+    } catch { /* der Anruf selbst soll nie am Protokoll scheitern */ }
+  };
+
   const activeCallOf = async (db, uid) => {
     const cutoff = iso(Date.now() - CALL_RING_MS);
     const list = await db.collection('calls').find({ $or: [{ callerId: uid }, { calleeId: uid }], state: { $in: ['ringing', 'active'] } }).sort({ createdAt: -1 }).limit(5).toArray();
     for (const c of list) {
-      if (c.state === 'ringing' && c.createdAt < cutoff) { await db.collection('calls').updateOne({ _id: c._id }, { $set: { state: 'ended', endReason: 'missed', endedAt: now() } }); continue; }
+      if (c.state === 'ringing' && c.createdAt < cutoff) { await db.collection('calls').updateOne({ _id: c._id }, { $set: { state: 'ended', endReason: 'missed', endedAt: now() } }); await logCall(db, c, 'missed'); continue; }
       return c;
     }
     return null;
@@ -218,6 +233,7 @@ export function registerSocialRoutes(r) {
     if (c.state !== 'ended') {
       const reason = c.state === 'ringing' ? (c.callerId === ctx.user._id ? 'cancelled' : 'declined') : 'hangup';
       await ctx.db.collection('calls').updateOne({ _id: c._id }, { $set: { state: 'ended', endReason: reason, endedAt: now() } });
+      await logCall(ctx.db, c, reason);
     }
     return { ok: true };
   }, { auth: true });
