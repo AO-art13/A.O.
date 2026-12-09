@@ -1,6 +1,7 @@
 // ─────────────────────────────────────────────────────────────
 //  Merken, Reposts, Stories, Audioanrufe, verlaufseintrag loeschen
 // ─────────────────────────────────────────────────────────────
+import { createHmac } from 'node:crypto';
 import { now, newId, fail, str, rateLimit, oneOf } from './core.js';
 import { notify, loadUsersMap, canViewProfile, isFollowing } from './api-users.js';
 import { assertCanDm } from './api-chats.js';
@@ -143,6 +144,25 @@ export function registerSocialRoutes(r) {
     }
     return null;
   };
+
+  // ICE-Server fuer Anrufe: STUN + TURN (Relay, damit Anrufe auch hinter strengen Routern/Mobilfunk klappen).
+  // Eigener TURN-Server: TURN_URLS="turn:host:3478,turns:host:5349", dazu entweder TURN_USERNAME + TURN_CREDENTIAL
+  // oder TURN_SECRET (coturn "use-auth-secret", zeitlich begrenzte Zugangsdaten). Ohne Angabe: oeffentlicher Open-Relay-Dienst als Notloesung.
+  r.get('/api/calls/ice', async (ctx) => {
+    const servers = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
+    const urls = String(process.env.TURN_URLS || '').split(',').map((x) => x.trim()).filter(Boolean);
+    if (urls.length && process.env.TURN_SECRET) {
+      const exp = Math.floor(Date.now() / 1000) + 6 * 3600;
+      const username = exp + ':' + ctx.user._id;
+      const credential = createHmac('sha1', process.env.TURN_SECRET).update(username).digest('base64');
+      servers.push({ urls, username, credential });
+    } else if (urls.length && process.env.TURN_USERNAME) {
+      servers.push({ urls, username: process.env.TURN_USERNAME, credential: process.env.TURN_CREDENTIAL || '' });
+    } else {
+      servers.push({ urls: ['turn:openrelay.metered.ca:80', 'turn:openrelay.metered.ca:443', 'turns:openrelay.metered.ca:443?transport=tcp'], username: 'openrelayproject', credential: 'openrelayproject' });
+    }
+    return { iceServers: servers };
+  }, { auth: true });
 
   r.post('/api/calls', async (ctx) => {
     const { db, user, body } = ctx;
