@@ -25,6 +25,7 @@ import { registerShopRoutes } from './api-shop.js';
 import { registerReportRoutes } from './api-reports.js';
 import { registerVerifyRoutes } from './api-verify.js';
 import { registerSocialRoutes } from './api-social.js';
+import { registerPushRoutes } from './api-push.js';
 import { registerCommunityRoutes, ensureChallengeGroups } from './api-community.js';
 import { mailEnabled, debugOutbox } from './mailer.js';
 
@@ -113,6 +114,7 @@ async function main() {
   registerReportRoutes(router);
   registerVerifyRoutes(router);
   registerSocialRoutes(router);
+  registerPushRoutes(router);
   registerCommunityRoutes(router);
 
   const lastSeenWrites = new Map();

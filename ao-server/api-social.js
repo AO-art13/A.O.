@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────
 import { createHmac } from 'node:crypto';
 import { dmChatFor, systemMessage } from './api-chats.js';
+import { pushToUser } from './api-push.js';
 import { now, newId, fail, str, rateLimit, oneOf } from './core.js';
 import { notify, loadUsersMap, canViewProfile, isFollowing } from './api-users.js';
 import { assertCanDm } from './api-chats.js';
@@ -189,6 +190,8 @@ export function registerSocialRoutes(r) {
     if (await activeCallOf(db, to._id)) fail(409, `${to.name} telefoniert gerade.`, { code: 'BUSY' });
     const call = { _id: newId(), callerId: user._id, calleeId: to._id, state: 'ringing', signals: [], createdAt: now() };
     await db.collection('calls').insertOne(call);
+    const chat = await dmChatFor(db, user, to);
+    pushToUser(db, to._id, { type: 'call', callId: call._id, name: user.name, url: '/#/chat/' + chat._id, at: Date.now() }, { ttl: 30 });
     return { id: call._id };
   }, { auth: true });
 

@@ -13,6 +13,7 @@
     "node": ">=20"
   },
   "dependencies": {
-    "mongodb": "^6.8.0"
+    "mongodb": "^6.8.0",
+    "web-push": "^4.0.0"
   }
 }
