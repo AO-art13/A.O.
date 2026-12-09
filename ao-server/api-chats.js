@@ -204,7 +204,7 @@ async function memberCount(db, chatId) {
   return db.collection('memberships').countDocuments({ chatId });
 }
 
-async function systemMessage(db, chat, text) {
+export async function systemMessage(db, chat, text) {
   const msg = { _id: newId(), chatId: chat._id, type: 'system', senderId: null, text, reactions: [], hiddenFor: [], createdAt: now(), updatedAt: now() };
   await db.collection('messages').insertOne(msg);
   await db.collection('chats').updateOne({ _id: chat._id }, { $set: { lastMessage: { text, senderName: '', senderId: null, type: 'system' }, lastMessageAt: msg.createdAt } });

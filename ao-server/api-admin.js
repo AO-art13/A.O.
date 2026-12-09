@@ -4,7 +4,7 @@
 //  Owner ist. Das Widget im Browser ist nur Komfort, keine Sicherheit.
 //  Owner-Benutzername ueberschreibbar mit der Umgebungsvariable OWNER_USERNAME.
 // ─────────────────────────────────────────────────────────────
-import { restrictionOf } from './api-chats.js';
+import { restrictionOf, systemMessage } from './api-chats.js';
 import zlib from 'zlib';
 import { now, newId, fail, str, bool, intParam } from './core.js';
 import { corsHeaders } from './core.js';
@@ -298,7 +298,7 @@ export function registerAdminRoutes(r) {
     staff(ctx); const { db } = ctx;
     const chats = await db.collection('chats').find({ type: 'group' }).sort({ lastMessageAt: -1 }).toArray();
     const out = [];
-    for (const c of chats) out.push({ id: c._id, name: c.name, icon: c.icon, system: !!c.system, isPublic: !!c.isPublic, members: await db.collection('memberships').countDocuments({ chatId: c._id }) });
+    for (const c of chats) out.push({ id: c._id, name: c.name, icon: c.icon, side: restrictionOf(c), system: !!c.system, isPublic: !!c.isPublic, members: await db.collection('memberships').countDocuments({ chatId: c._id }) });
     return { groups: out };
   }, { auth: true });
 
@@ -359,10 +359,40 @@ export function registerAdminRoutes(r) {
   }, { auth: true });
 
   r.delete('/api/admin/groups/:id/members/:userId', async (ctx) => {
-    const me = staff(ctx); const { db, params } = ctx;
+    const me = staff(ctx); const { db, params, query } = ctx;
     if (params.id === 'main' || params.id === 'main_f') fail(400, 'Aus der Hauptgruppe wird nicht entfernt.');
+    const ban = query && (query.ban === '1' || query.ban === 'true');
+    const target = await db.collection('users').findOne({ _id: params.userId }, { projection: { name: 1 } });
     await db.collection('memberships').deleteOne({ chatId: params.id, userId: params.userId });
-    await logAction(db, me, 'member.remove', params.userId, { chat: params.id });
+    if (ban) await db.collection('chats').updateOne({ _id: params.id }, { $addToSet: { bannedIds: params.userId } });
+    const chat = await db.collection('chats').findOne({ _id: params.id });
+    if (chat && chat.type === 'group') {
+      await systemMessage(db, chat, `${target ? target.name : 'Ein Mitglied'} wurde vom Moderations-Team ${ban ? 'aus der Gruppe verbannt' : 'aus der Gruppe entfernt'}.`).catch(() => {});
+    }
+    await logAction(db, me, ban ? 'member.ban' : 'member.remove', params.userId, { chat: params.id });
+    return { ok: true };
+  }, { auth: true });
+
+  // Moderator: Mitglied stummschalten (0 = aufheben, -1 = unbegrenzt)
+  r.post('/api/admin/groups/:id/members/:userId/silence', async (ctx) => {
+    const me = staff(ctx); const { db, params, body } = ctx;
+    const mem = await db.collection('memberships').findOne({ chatId: params.id, userId: params.userId });
+    if (!mem) fail(404, 'Dieses Mitglied ist nicht in der Gruppe.');
+    const minutes = intParam(body.minutes, { min: -1, max: 60 * 24 * 30, fallback: 0 });
+    const until = minutes === 0 ? null : minutes < 0 ? '9999-12-31T00:00:00.000Z' : new Date(Date.now() + minutes * 60000).toISOString();
+    await db.collection('memberships').updateOne({ _id: mem._id }, { $set: { mutedUntil: until } });
+    await logAction(db, me, 'member.silence', params.userId, { chat: params.id, minutes });
+    return { ok: true };
+  }, { auth: true });
+
+  // Moderator: Gruppen-Admin ernennen / entziehen
+  r.post('/api/admin/groups/:id/members/:userId/role', async (ctx) => {
+    const me = staff(ctx); const { db, params, body } = ctx;
+    const mem = await db.collection('memberships').findOne({ chatId: params.id, userId: params.userId });
+    if (!mem) fail(404, 'Dieses Mitglied ist nicht in der Gruppe.');
+    if (mem.role === 'owner') fail(400, 'Der Ersteller bleibt Ersteller.');
+    await db.collection('memberships').updateOne({ _id: mem._id }, { $set: { role: body.role === 'admin' ? 'admin' : 'member' } });
+    await logAction(db, me, 'member.role', params.userId, { chat: params.id, role: body.role });
     return { ok: true };
   }, { auth: true });
 
