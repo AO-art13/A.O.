@@ -13,7 +13,7 @@ import { isMainId } from './maingroups.js';
 const MAX_EXTRA_GROUPS = 5;          // neben der Hauptgruppe
 const CHAT_VOICE_MAX_SECONDS = 300;
 const EDIT_WINDOW_MS = 15 * 60 * 1000;
-const ALLOWED_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🔥', '👏'];
+const ALLOWED_REACTIONS = ['👍', '❤️', '🤲', '💯', '🙏', '🔥', '👏', '🎉'];
 
 // ── Gruppen-Konfiguration ──
 export const GROUP_CATEGORIES = ['talk', 'glaube', 'wissen', 'gaming', 'tech', 'sport', 'kochen', 'natur', 'musik', 'kreativ', 'business', 'familie', 'hilfe', 'sonstiges'];

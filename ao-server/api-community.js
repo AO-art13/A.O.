@@ -16,8 +16,8 @@ export const CHALLENGES = [
   { key: 'muslim-unity', icon: '🤝', name: 'Das Bündnis der Muslime', side: 'male' },
   { key: 'christian-unity', icon: '✝️', name: 'Das Bündnis der Christen', side: 'male' },
   { key: 'poor', icon: '🍞', name: 'Den Armen helfen', side: 'male' },
-  { key: 'orphans', icon: '🧒', name: 'Den Waisenkindern helfen', side: 'male' },
-  { key: 'modest', icon: '🧕', name: 'Modest Fashion Business', side: 'male' },
+  { key: 'orphans', icon: '🏡', name: 'Den Waisenkindern helfen', side: 'male' },
+  { key: 'modest', icon: '🧵', name: 'Modest Fashion Business', side: 'male' },
   { key: 'clean', icon: '🧹', name: 'Saubere Straßen', side: 'male' },
   { key: 'burial', icon: '🕊️', name: 'Bestattungen & Hilfe für Hilflose', side: 'male' },
   { key: 'women', icon: '🌸', name: 'Frauen helfen Frauen', side: 'female' }
