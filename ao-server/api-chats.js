@@ -133,6 +133,33 @@ export async function ensureSystemGroups(db) {
     const female = owner && owner.gender === 'female';
     await db.collection('chats').updateOne({ _id: c._id }, { $set: { genderRestriction: female ? 'female' : 'male', womenOnly: !!female } });
   }
+  await enforceGenderSeparation(db);
+}
+
+// Bereinigung: Mitglieder mit dem falschen Geschlecht fliegen aus Gruppen (auch aus alten, gemischten Gruppen).
+// Nutzer ohne gesetztes Geschlecht bleiben unberuehrt (koennen aber keiner neuen Gruppe beitreten).
+export async function enforceGenderSeparation(db) {
+  let removed = 0;
+  const groups = await db.collection('chats').find({ type: 'group' }).toArray();
+  for (const c of groups) {
+    const r = restrictionOf(c);
+    if (r === 'all') continue;
+    const want = r === 'female' ? 'female' : 'male';
+    const mems = await db.collection('memberships').find({ chatId: c._id }).toArray();
+    if (!mems.length) continue;
+    const users = await db.collection('users').find({ _id: { $in: mems.map((m) => m.userId) } }, { projection: { gender: 1 } }).toArray();
+    const g = new Map(users.map((u) => [u._id, u.gender]));
+    for (const m of mems) {
+      const ug = g.get(m.userId);
+      if (ug && ug !== want) {
+        await db.collection('memberships').deleteOne({ _id: m._id });
+        await db.collection('joinRequests').deleteMany({ chatId: c._id, userId: m.userId });
+        removed++;
+      }
+    }
+  }
+  if (removed) console.log(`[Gruppen] Geschlechtertrennung: ${removed} falsche Mitgliedschaft(en) entfernt.`);
+  return removed;
 }
 
 // ── Hilfsfunktionen ──
@@ -448,6 +475,7 @@ export function registerChatRoutes(r) {
       const target = await db.collection('users').findOne({ _id: params.userId });
       if (!target) { await db.collection('joinRequests').deleteOne({ _id: reqDoc._id }); fail(404, 'Dieses Konto existiert nicht mehr.'); }
       if (!isMainId(chat._id)) { try { await assertGroupLimit(db, target._id); } catch (e) { fail(409, `${target.name} ist schon in zu vielen Gruppen.`); } }
+      if (!canEnter(target, chat)) { await db.collection('joinRequests').deleteOne({ _id: reqDoc._id }); fail(403, `${target.name} darf dieser Gruppe nicht beitreten (Geschlechtertrennung).`); }
       if (!(await getMembership(db, chat._id, target._id, false))) {
         await addMember(db, chat._id, target._id, 'member');
         await systemMessage(db, chat, `${target.name} ist der Gruppe beigetreten.`);
@@ -595,7 +623,7 @@ export function registerChatRoutes(r) {
     if (set.joinMode === 'open' && chat.joinMode === 'approval') {
       const pend = await db.collection('joinRequests').find({ chatId: chat._id, status: 'pending' }).toArray();
       for (const rq of pend) {
-        try { await addMember(db, chat._id, rq.userId, 'member'); } catch { /* ignore */ }
+        try { const tu = await db.collection('users').findOne({ _id: rq.userId }); if (tu && canEnter(tu, chat) && !(await getMembership(db, chat._id, rq.userId, false))) await addMember(db, chat._id, rq.userId, 'member'); } catch { /* ignore */ }
         await db.collection('joinRequests').deleteOne({ _id: rq._id });
       }
     }
