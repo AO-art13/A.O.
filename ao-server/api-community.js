@@ -48,6 +48,12 @@ export async function ensureChallengeGroups(db) {
 }
 
 const isStaff = (u) => isOwner(u) || isMod(u);
+// Die Challenges sind zunaechst nur zu sehen ("noch nicht"); der Betreiber schaltet sie spaeter frei.
+async function challengesOpen(db) {
+  if (process.env.CHALLENGES_OPEN === '1') return true;
+  const c = await db.collection('config').findOne({ _id: 'challenges' });
+  return !!(c && c.open);
+}
 
 export function registerCommunityRoutes(r) {
   r.get('/api/challenges', async (ctx) => {
@@ -65,14 +71,22 @@ export function registerCommunityRoutes(r) {
       }
       out.push({ key: c.key, icon: c.icon, side: c.side, members, max: CHALLENGE_MAX, joined: mine.has(id), chatId: mine.has(id) ? id : null, access });
     }
-    return { challenges: out };
+    return { challenges: out, open: await challengesOpen(db), canToggle: isOwner(user) };
   });
+
+  r.post('/api/community/challenges-open', async (ctx) => {
+    if (!isOwner(ctx.user)) fail(403, 'Nur der Betreiber kann die Challenges freischalten.');
+    const open = ctx.body.open === true;
+    await ctx.db.collection('config').updateOne({ _id: 'challenges' }, { $set: { open } }, { upsert: true });
+    return { open };
+  }, { auth: true });
 
   r.post('/api/challenges/:key/join', async (ctx) => {
     const { db, user, params } = ctx;
     rateLimit('chjoin:' + user._id, 30, 3600000);
     const c = CHALLENGES.find((x) => x.key === params.key);
     if (!c) fail(404, 'Challenge nicht gefunden.');
+    if (!(await challengesOpen(db))) fail(403, 'Die Challenges sind noch nicht freigeschaltet.', { code: 'COMING_SOON' });
     if (user.gender !== 'male' && user.gender !== 'female') fail(403, 'Bitte waehle zuerst dein Geschlecht.', { code: 'GENDER_RESTRICTED' });
     if (user.gender !== c.side) fail(403, c.side === 'female' ? 'Diese Challenge ist nur fuer Frauen.' : 'Diese Challenge ist nur fuer Maenner.', { code: 'GENDER_RESTRICTED' });
     if (c.side === 'female' && !user.womenVerified) fail(403, 'Dieser Bereich ist nur fuer verifizierte Frauen.', { code: 'GENDER_RESTRICTED' });
