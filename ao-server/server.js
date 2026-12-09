@@ -25,6 +25,7 @@ import { registerShopRoutes } from './api-shop.js';
 import { registerReportRoutes } from './api-reports.js';
 import { registerVerifyRoutes } from './api-verify.js';
 import { registerSocialRoutes } from './api-social.js';
+import { registerCommunityRoutes, ensureChallengeGroups } from './api-community.js';
 import { mailEnabled, debugOutbox } from './mailer.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -91,6 +92,7 @@ async function main() {
   config.dbKind = dbKind;
   await ensureSystemGroups(db);
   await migrateMainGroups(db);
+  await ensureChallengeGroups(db);
 
   const storage = createStorage({
     cloudinaryUrl: env.CLOUDINARY_URL,
@@ -111,6 +113,7 @@ async function main() {
   registerReportRoutes(router);
   registerVerifyRoutes(router);
   registerSocialRoutes(router);
+  registerCommunityRoutes(router);
 
   const lastSeenWrites = new Map();
 

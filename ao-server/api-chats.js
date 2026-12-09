@@ -39,7 +39,7 @@ export function groupConfig(c) {
     bannerUrl: (c.banner && c.banner.url) || '',
     iconUrl: (c.iconImage && c.iconImage.url) || '',
     joinMode: c.joinMode === 'approval' ? 'approval' : 'open',
-    maxMembers: c.system ? 0 : Math.min(Math.max(Number(c.maxMembers) || GROUP_MAX_MEMBERS, 2), GROUP_MAX_MEMBERS),
+    maxMembers: c.challenge ? 50 : c.system ? 0 : Math.min(Math.max(Number(c.maxMembers) || GROUP_MAX_MEMBERS, 2), GROUP_MAX_MEMBERS),
     wallpaperUrl: (c.wallpaper && c.wallpaper.url) || '',
     wallpaperDim: Number.isFinite(Number(c.wallpaperDim)) ? Math.min(80, Math.max(0, Number(c.wallpaperDim))) : 30,
     language: GROUP_LANGUAGES.includes(c.language) ? c.language : 'any',
@@ -200,7 +200,7 @@ function assertCanEnter(user, chat) {
 
 const isAdmin = (m) => !!m && (m.role === 'owner' || m.role === 'admin');
 
-async function memberCount(db, chatId) {
+export async function memberCount(db, chatId) {
   return db.collection('memberships').countDocuments({ chatId });
 }
 
@@ -431,6 +431,7 @@ export function registerChatRoutes(r) {
     const { db, user, params, body } = ctx;
     const chat = await getChat(db, params.id);
     if (chat.type !== 'group') fail(400, 'Diesem Chat kann man nicht beitreten.');
+    if (chat.challenge) fail(403, 'Challenge-Gruppen kann man nur ueber den Community-Tab betreten.');
     if (await getMembership(db, chat._id, user._id, false)) return { chatId: chat._id, already: true };
     assertCanEnter(user, chat);
     const viaInvite = !!body.code && body.code === chat.inviteCode;
@@ -887,7 +888,7 @@ async function dmReadState(db, chat, viewer) {
   return bothShare ? otherM.lastReadAt : null;
 }
 
-async function addMember(db, chatId, userId, role, extra = {}) {
+export async function addMember(db, chatId, userId, role, extra = {}) {
   await db.collection('memberships').insertOne({
     _id: newId(), chatId, userId, role, joinedAt: now(), lastReadAt: now(),
     muted: false, archived: false, pinned: false, markedUnread: false, clearedAt: null, hidden: false, ...extra
