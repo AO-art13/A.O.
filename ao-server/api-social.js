@@ -8,6 +8,7 @@ import { now, newId, fail, str, rateLimit, oneOf } from './core.js';
 import { notify, loadUsersMap, canViewProfile } from './api-users.js';
 import { assertCanDm } from './api-chats.js';
 import { userCard } from './model.js';
+import { isOwner, isMod } from './api-admin.js';
 
 const STORY_TTL_MS = 24 * 3600 * 1000;
 const CALL_RING_MS = 45 * 1000;
@@ -188,8 +189,10 @@ export function registerSocialRoutes(r) {
     if (!to || to._id === user._id) fail(404, 'Nutzer nicht gefunden.');
     await assertCanDm(db, user, to);
     const video = body.video === true;
-    // Videoanrufe zeigen Gesichter: nur zwischen Personen gleichen Geschlechts (zwei getrennte Welten)
-    if (video && !(user.gender && user.gender === to.gender)) fail(403, 'Videoanrufe sind nur zwischen Personen gleichen Geschlechts moeglich.', { code: 'VIDEO_GENDER' });
+    // Videoanrufe zeigen Gesichter: nur zwischen Personen gleichen Geschlechts (zwei getrennte Welten).
+    // Ausnahme: Admins (Betreiber und Moderator:innen) untereinander.
+    const isAdm = (u) => isOwner(u) || isMod(u);
+    if (video && !(isAdm(user) && isAdm(to)) && !(user.gender && user.gender === to.gender)) fail(403, 'Videoanrufe sind nur zwischen Personen gleichen Geschlechts moeglich.', { code: 'VIDEO_GENDER' });
     if (await activeCallOf(db, user._id)) fail(409, 'Du bist bereits in einem Anruf.', { code: 'BUSY' });
     if (await activeCallOf(db, to._id)) fail(409, `${to.name} telefoniert gerade.`, { code: 'BUSY' });
     const call = { _id: newId(), callerId: user._id, calleeId: to._id, state: 'ringing', video, signals: [], createdAt: now() };
