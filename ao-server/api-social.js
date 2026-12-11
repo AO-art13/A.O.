@@ -135,7 +135,7 @@ export function registerSocialRoutes(r) {
   // ── Audioanrufe (WebRTC, Signalisierung ueber den Server) ──
   const callOut = (c, me, map) => {
     const peerId = c.callerId === me ? c.calleeId : c.callerId;
-    return { id: c._id, state: c.state, incoming: c.calleeId === me, peer: userCard(map.get(peerId)), startedAt: c.answeredAt || null, endReason: c.endReason || null };
+    return { id: c._id, state: c.state, incoming: c.calleeId === me, peer: userCard(map.get(peerId)), startedAt: c.answeredAt || null, endReason: c.endReason || null, video: !!c.video };
   };
   // Eintrag im Privatchat: wer wen angerufen hat und wie es ausging (einmal pro Anruf)
   const logCall = async (db, c, reason) => {
@@ -146,8 +146,9 @@ export function registerSocialRoutes(r) {
       const chat = await dmChatFor(db, caller, callee);
       const kind = c.answeredAt ? 'ended' : reason === 'declined' ? 'declined' : reason === 'cancelled' ? 'cancelled' : 'missed';
       const seconds = c.answeredAt ? Math.max(0, Math.round((Date.now() - Date.parse(c.answeredAt)) / 1000)) : 0;
-      const text = kind === 'ended' ? `Audioanruf, ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')} Min.` : kind === 'declined' ? 'Anruf abgelehnt' : kind === 'cancelled' ? 'Anruf abgebrochen' : 'Verpasster Anruf';
-      await systemMessage(db, chat, text, { call: { id: c._id, kind, callerId: c.callerId, seconds } });
+      const what = c.video ? 'Videoanruf' : 'Audioanruf';
+      const text = kind === 'ended' ? `${what}, ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')} Min.` : kind === 'declined' ? (c.video ? 'Videoanruf abgelehnt' : 'Anruf abgelehnt') : kind === 'cancelled' ? (c.video ? 'Videoanruf abgebrochen' : 'Anruf abgebrochen') : (c.video ? 'Verpasster Videoanruf' : 'Verpasster Anruf');
+      await systemMessage(db, chat, text, { call: { id: c._id, kind, callerId: c.callerId, seconds, video: !!c.video } });
     } catch { /* der Anruf selbst soll nie am Protokoll scheitern */ }
   };
 
@@ -186,12 +187,15 @@ export function registerSocialRoutes(r) {
     const to = await db.collection('users').findOne({ _id: String(body.to || '') });
     if (!to || to._id === user._id) fail(404, 'Nutzer nicht gefunden.');
     await assertCanDm(db, user, to);
+    const video = body.video === true;
+    // Videoanrufe zeigen Gesichter: nur zwischen Personen gleichen Geschlechts (zwei getrennte Welten)
+    if (video && !(user.gender && user.gender === to.gender)) fail(403, 'Videoanrufe sind nur zwischen Personen gleichen Geschlechts moeglich.', { code: 'VIDEO_GENDER' });
     if (await activeCallOf(db, user._id)) fail(409, 'Du bist bereits in einem Anruf.', { code: 'BUSY' });
     if (await activeCallOf(db, to._id)) fail(409, `${to.name} telefoniert gerade.`, { code: 'BUSY' });
-    const call = { _id: newId(), callerId: user._id, calleeId: to._id, state: 'ringing', signals: [], createdAt: now() };
+    const call = { _id: newId(), callerId: user._id, calleeId: to._id, state: 'ringing', video, signals: [], createdAt: now() };
     await db.collection('calls').insertOne(call);
     const chat = await dmChatFor(db, user, to);
-    pushToUser(db, to._id, { type: 'call', callId: call._id, name: user.name, url: '/#/chat/' + chat._id, at: Date.now() }, { ttl: 30 });
+    pushToUser(db, to._id, { type: 'call', callId: call._id, video, name: user.name, url: '/#/chat/' + chat._id, at: Date.now() }, { ttl: 30 });
     return { id: call._id };
   }, { auth: true });
 
@@ -221,7 +225,7 @@ export function registerSocialRoutes(r) {
     const { db, user, body } = ctx;
     const c = await db.collection('calls').findOne({ _id: ctx.params.id });
     if (!c || (c.callerId !== user._id && c.calleeId !== user._id) || c.state === 'ended') fail(404, 'Anruf nicht mehr verfuegbar.');
-    const type = oneOf(body.type, ['offer', 'answer', 'ice'], null);
+    const type = oneOf(body.type, ['offer', 'answer', 'ice', 'cam'], null);
     if (!type) fail(400, 'Ungueltiges Signal.');
     const data = JSON.stringify(body.data || {}).slice(0, 20000);
     const sigs = c.signals || [];
