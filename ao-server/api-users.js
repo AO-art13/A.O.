@@ -2,6 +2,7 @@
 //  Profile, Einstellungen, Folgen, Blockieren, Benachrichtigungen,
 //  Datenexport und Konto loeschen
 // ─────────────────────────────────────────────────────────────
+import { purgeJobData } from './api-jobs.js';
 import { now, newId, fail, str, rateLimit, intParam } from './core.js';
 import { requestParentConsent } from './api-auth.js';
 import { mailEnabled } from './mailer.js';
@@ -394,7 +395,8 @@ export function registerUserRoutes(r) {
       db.collection('mail_tokens').deleteMany({ userId: user._id }),
       db.collection('carts').deleteMany({ _id: user._id }),
       db.collection('wishlists').deleteMany({ _id: user._id }),
-      db.collection('verifications').deleteMany({ _id: user._id })
+      db.collection('verifications').deleteMany({ _id: user._id }),
+      purgeJobData(db, user._id)
     ]);
     await db.collection('users').deleteOne({ _id: user._id });
     return { ok: true };

@@ -22,6 +22,7 @@ import { registerChatRoutes, ensureSystemGroups } from './api-chats.js';
 import { migrateMainGroups } from './maingroups.js';
 import { registerAdminRoutes } from './api-admin.js';
 import { registerShopRoutes } from './api-shop.js';
+import { registerJobRoutes } from './api-jobs.js';
 import { registerReportRoutes } from './api-reports.js';
 import { registerVerifyRoutes } from './api-verify.js';
 import { registerSocialRoutes } from './api-social.js';
@@ -111,6 +112,7 @@ async function main() {
   registerChatRoutes(router);
   registerAdminRoutes(router);
   registerShopRoutes(router);
+  registerJobRoutes(router);
   registerReportRoutes(router);
   registerVerifyRoutes(router);
   registerSocialRoutes(router);

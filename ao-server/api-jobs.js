@@ -1,0 +1,779 @@
+// ─────────────────────────────────────────────────────────────
+//  Jobboerse: Arbeitgeber veroeffentlichen Stellen, Arbeitnehmer
+//  legen ein Bewerberprofil an (inkl. Lebenslauf und Unterlagen)
+//  und bewerben sich ueber die Plattform.
+//
+//  Grundsaetze
+//   • Stellenanzeigen sind oeffentlich lesbar (auch ohne Konto)
+//   • Bewerben geht nur mit Konto + vollstaendigem Bewerberprofil
+//   • Nur Arbeitgeber (eigenes Firmenprofil) duerfen Stellen anlegen
+//   • Bewerbungsdaten sehen nur die Bewerberin/der Bewerber selbst
+//     und der Arbeitgeber der jeweiligen Stelle
+//   • Dateien liegen im Plattform-Speicher (assertOwnMedia), nie fremde URLs
+//   • Alle Eingaben werden serverseitig geprueft und begrenzt
+// ─────────────────────────────────────────────────────────────
+import { now, newId, fail, str, oneOf, bool, intParam, rateLimit } from './core.js';
+import { ageOf, ADULT_AGE, userCard } from './model.js';
+import { isOwner, isMod } from './api-admin.js';
+import { notify } from './api-users.js';
+
+export const JOB_CATEGORIES = ['it', 'engineering', 'trades', 'health', 'education', 'sales', 'marketing', 'finance', 'office', 'logistics', 'hospitality', 'retail', 'media', 'legal', 'social', 'security', 'cleaning', 'other'];
+export const JOB_TYPES = ['fulltime', 'parttime', 'minijob', 'internship', 'apprenticeship', 'working_student', 'freelance', 'temporary'];
+export const JOB_MODES = ['onsite', 'hybrid', 'remote'];
+export const JOB_LEVELS = ['entry', 'junior', 'mid', 'senior', 'lead'];
+const EDUCATIONS = ['none', 'school', 'vocational', 'bachelor', 'master'];
+const PERIODS = ['hour', 'month', 'year'];
+const SIZES = ['1', '2-10', '11-50', '51-200', '201-1000', '1000+'];
+const COUNTRIES = ['DE', 'AT', 'CH', 'NL', 'BE', 'LU', 'FR', 'IT', 'ES', 'PL', 'DK', 'SE', 'TR', 'GB', 'OTHER'];
+const LANG_LEVELS = ['basic', 'good', 'fluent', 'native'];
+const WORK_AUTH = ['eu', 'permit', 'needs'];
+const AVAILABILITY = ['asap', '1m', '3m', '6m', 'date'];
+const APP_STATUSES = ['new', 'viewed', 'shortlisted', 'interview', 'offer', 'hired', 'rejected', 'withdrawn'];
+const EMPLOYER_SETTABLE = ['viewed', 'shortlisted', 'interview', 'offer', 'hired', 'rejected'];
+const NOTIFY_STATUSES = ['shortlisted', 'interview', 'offer', 'hired', 'rejected'];
+const JOB_LIFETIME_MS = 60 * 24 * 3600 * 1000;
+const MAX_ACTIVE_JOBS = 50;
+const PAGE_SIZE = 12;
+const REPORT_HIDE_AT = 3;
+
+const EMAIL_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]{2,}$/;
+const PHONE_RE = /^\+?[0-9 ()/.\-]{6,24}$/;
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+const CTRL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g;
+
+// ── Eingabe-Hilfen ──
+const clean = (v) => String(v == null ? '' : v).replace(CTRL, '');
+const text = (v, opts) => str(clean(v), opts);
+function list(v, { maxItems, maxLen, field }) {
+  if (v == null) return [];
+  if (!Array.isArray(v)) fail(400, `${field} ist ungueltig.`);
+  if (v.length > maxItems) fail(400, `${field}: hoechstens ${maxItems} Eintraege.`);
+  const seen = new Set();
+  const out = [];
+  for (const x of v) {
+    const s = text(typeof x === 'string' ? x : '', { max: maxLen, field });
+    if (!s || seen.has(s.toLowerCase())) continue;
+    seen.add(s.toLowerCase());
+    out.push(s);
+  }
+  return out;
+}
+function url(v, field, required = false) {
+  const s = text(v, { max: 200, field });
+  if (!s) { if (required) fail(400, `${field} fehlt.`); return ''; }
+  let u;
+  try { u = new URL(/^https?:\/\//i.test(s) ? s : 'https://' + s); } catch { fail(400, `${field} ist keine gueltige Adresse.`); }
+  if (!['http:', 'https:'].includes(u.protocol) || !u.hostname.includes('.')) fail(400, `${field} ist keine gueltige Adresse.`);
+  return u.toString();
+}
+function email(v, field = 'E-Mail') {
+  const s = text(v, { max: 120, field }).toLowerCase();
+  if (!EMAIL_RE.test(s)) fail(400, `${field} ist ungueltig.`);
+  return s;
+}
+function phone(v, required) {
+  const s = text(v, { max: 30, field: 'Telefon' });
+  if (!s) { if (required) fail(400, 'Telefonnummer fehlt.'); return ''; }
+  if (!PHONE_RE.test(s)) fail(400, 'Telefonnummer ist ungueltig.');
+  return s;
+}
+function day(v, field) {
+  const s = text(v, { max: 10, field });
+  if (!s) return '';
+  if (!DAY_RE.test(s) || isNaN(Date.parse(s + 'T00:00:00Z'))) fail(400, `${field} ist ungueltig.`);
+  return s;
+}
+function month(v, field) {
+  const s = text(v, { max: 7, field });
+  if (!s) return '';
+  if (!MONTH_RE.test(s)) fail(400, `${field} ist ungueltig (Format JJJJ-MM).`);
+  return s;
+}
+const todayStr = () => new Date().toISOString().slice(0, 10);
+function money(v, field) {
+  if (v == null || v === '') return null;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0 || n > 10000000) fail(400, `${field} ist ungueltig.`);
+  return Math.round(n * 100) / 100;
+}
+function cleanFile(storage, m, { label } = {}) {
+  if (!m || typeof m !== 'object') fail(400, 'Datei fehlt.');
+  storage.assertOwnMedia(m);
+  const name = clean(m.name || 'Datei').replace(/[<>"\\/]/g, '').slice(0, 120) || 'Datei';
+  const out = { url: m.url, publicId: m.publicId, resourceType: m.resourceType === 'image' ? 'image' : 'raw', name, size: Number(m.size) > 0 ? Math.round(Number(m.size)) : 0 };
+  if (label) out.label = text(label, { max: 60, field: 'Bezeichnung' });
+  return out;
+}
+const fileOut = (f, own = false) => (f ? { url: f.url, name: f.name || 'Datei', size: f.size || 0, label: f.label || '', image: f.resourceType === 'image', ...(own ? { publicId: f.publicId, resourceType: f.resourceType } : {}) } : null);
+
+function ensureAdult(user) {
+  const a = ageOf(user);
+  if (a != null && a < ADULT_AGE) fail(403, 'Arbeitgeber-Profile sind erst ab 18 Jahren moeglich.');
+}
+function ensureSeekerAge(user) {
+  const a = ageOf(user);
+  if (a != null && a < 16) fail(403, 'Bewerbungen sind erst ab 16 Jahren moeglich.');
+}
+const canModerate = (u) => isOwner(u) || isMod(u);
+
+// ── Ausgabe ──
+const employerOut = (e, { full = false, own = false } = {}) => (e ? {
+  id: e._id, companyName: e.companyName, tagline: e.tagline || '', industry: e.industry || 'other', size: e.size || '',
+  city: e.city || '', country: e.country || 'DE', logoUrl: e.logo ? e.logo.url : '', verified: !!e.verified,
+  ...(full ? { website: e.website || '', description: e.description || '', founded: e.founded || null, email: e.email || '', phone: e.phone || '', createdAt: e.createdAt } : {}),
+  ...(own ? { logo: e.logo || null } : {})
+} : { id: null, companyName: 'Unbekannter Arbeitgeber', verified: false, logoUrl: '' });
+
+function salaryOut(j) {
+  if (!j.showSalary || (j.salaryMin == null && j.salaryMax == null)) return null;
+  return { min: j.salaryMin, max: j.salaryMax, period: j.salaryPeriod || 'year' };
+}
+const isLive = (j, today = todayStr()) => j.status === 'active' && !j.underReview && j.expiresAt > now() && (!j.deadline || j.deadline >= today);
+
+function jobListOut(j, employer, flags = {}) {
+  return {
+    id: j._id, title: j.title, category: j.category, type: j.type, mode: j.mode, level: j.level || '', city: j.city, country: j.country,
+    summary: j.summary, salary: salaryOut(j), skills: (j.skills || []).slice(0, 5), deadline: j.deadline || '', startDate: j.startDate || '',
+    createdAt: j.createdAt, status: j.status, employer: employerOut(employer),
+    saved: !!flags.saved, applied: flags.applied || null
+  };
+}
+function jobDetailOut(j, employer, flags = {}) {
+  return {
+    ...jobListOut(j, employer, flags),
+    zip: j.zip || '', hours: j.hours || '', education: j.education || '', description: j.description || '', aboutRole: j.aboutRole || '',
+    tasks: j.tasks || [], requirements: j.requirements || [], niceToHave: j.niceToHave || [], benefits: j.benefits || [], skills: j.skills || [],
+    languages: j.languages || [], howToApply: j.howToApply || '', questions: j.questions || [], views: j.views || 0,
+    applicants: j.applicantsCount || 0, expiresAt: j.expiresAt, updatedAt: j.updatedAt, underReview: !!j.underReview,
+    employer: employerOut(employer, { full: true }), employerUserId: j.employerId,
+    ...(flags.mine ? { salaryRaw: { min: j.salaryMin == null ? null : j.salaryMin, max: j.salaryMax == null ? null : j.salaryMax, period: j.salaryPeriod || 'year', show: !!j.showSalary } } : {})
+  };
+}
+
+// ── Pruefung Stellenanzeige ──
+function parseJob(body) {
+  const title = text(body.title, { min: 5, max: 100, field: 'Titel' });
+  const category = oneOf(body.category, JOB_CATEGORIES, null); if (!category) fail(400, 'Bitte einen Bereich waehlen.');
+  const type = oneOf(body.type, JOB_TYPES, null); if (!type) fail(400, 'Bitte die Anstellungsart waehlen.');
+  const mode = oneOf(body.mode, JOB_MODES, null); if (!mode) fail(400, 'Bitte den Arbeitsort-Typ waehlen.');
+  const level = oneOf(body.level, JOB_LEVELS, '');
+  const education = oneOf(body.education, EDUCATIONS, '');
+  const city = text(body.city, { min: 2, max: 80, field: 'Ort' });
+  const country = oneOf(body.country, COUNTRIES, 'DE');
+  const zip = text(body.zip, { max: 12, field: 'PLZ' });
+  const summary = text(body.summary, { min: 20, max: 300, field: 'Kurzbeschreibung' });
+  const description = text(body.description, { min: 100, max: 8000, field: 'Stellenbeschreibung', trim: true });
+  const aboutRole = text(body.aboutRole, { max: 2000, field: 'Ueber die Stelle' });
+  const tasks = list(body.tasks, { maxItems: 15, maxLen: 220, field: 'Aufgaben' });
+  const requirements = list(body.requirements, { maxItems: 15, maxLen: 220, field: 'Anforderungen' });
+  const niceToHave = list(body.niceToHave, { maxItems: 10, maxLen: 220, field: 'Von Vorteil' });
+  const benefits = list(body.benefits, { maxItems: 15, maxLen: 120, field: 'Benefits' });
+  const skills = list(body.skills, { maxItems: 12, maxLen: 30, field: 'Faehigkeiten' });
+  const questions = list(body.questions, { maxItems: 5, maxLen: 200, field: 'Fragen' });
+  const howToApply = text(body.howToApply, { max: 1000, field: 'Hinweise zur Bewerbung' });
+  const hours = text(body.hours, { max: 40, field: 'Arbeitszeit' });
+  const languages = [];
+  if (Array.isArray(body.languages)) {
+    if (body.languages.length > 6) fail(400, 'Sprachen: hoechstens 6 Eintraege.');
+    for (const l of body.languages) {
+      const name = text(l && l.name, { max: 30, field: 'Sprache' });
+      if (name) languages.push({ name, level: oneOf(l.level, LANG_LEVELS, 'good') });
+    }
+  }
+  let salaryMin = money(body.salaryMin, 'Gehalt (von)');
+  let salaryMax = money(body.salaryMax, 'Gehalt (bis)');
+  if (salaryMin != null && salaryMax != null && salaryMin > salaryMax) fail(400, 'Das Mindestgehalt darf nicht hoeher sein als das Hoechstgehalt.');
+  if (salaryMin == null && salaryMax == null) { salaryMin = null; salaryMax = null; }
+  const salaryPeriod = oneOf(body.salaryPeriod, PERIODS, 'year');
+  const showSalary = bool(body.showSalary, true);
+  const startDate = body.startDate === 'asap' ? 'asap' : day(body.startDate, 'Startdatum');
+  const deadline = day(body.deadline, 'Bewerbungsfrist');
+  if (deadline && deadline < todayStr()) fail(400, 'Die Bewerbungsfrist liegt in der Vergangenheit.');
+  return { title, category, type, mode, level, education, city, country, zip, summary, description, aboutRole, tasks, requirements, niceToHave, benefits, skills, questions, howToApply, hours, languages, salaryMin, salaryMax, salaryPeriod, showSalary, startDate: startDate || 'asap', deadline };
+}
+
+// ── Bewerberprofil ──
+function parseSeeker(storage, body) {
+  const firstName = text(body.firstName, { min: 1, max: 50, field: 'Vorname' });
+  const lastName = text(body.lastName, { min: 1, max: 50, field: 'Nachname' });
+  const headline = text(body.headline, { min: 3, max: 100, field: 'Berufsbezeichnung' });
+  const city = text(body.city, { min: 2, max: 80, field: 'Wohnort' });
+  const country = oneOf(body.country, COUNTRIES, 'DE');
+  const mail = email(body.email);
+  const tel = phone(body.phone, true);
+  const availability = oneOf(body.availability, AVAILABILITY, 'asap');
+  const availableFrom = availability === 'date' ? day(body.availableFrom, 'Verfuegbar ab') : '';
+  if (availability === 'date' && !availableFrom) fail(400, 'Bitte ein Datum fuer „Verfuegbar ab“ angeben.');
+  const workAuth = oneOf(body.workAuth, WORK_AUTH, 'eu');
+  const about = text(body.about, { max: 2000, field: 'Ueber mich' });
+  const wishTypes = (Array.isArray(body.wishTypes) ? body.wishTypes : []).filter((x) => JOB_TYPES.includes(x)).slice(0, JOB_TYPES.length);
+  const wishCategories = (Array.isArray(body.wishCategories) ? body.wishCategories : []).filter((x) => JOB_CATEGORIES.includes(x)).slice(0, 6);
+  const wishModes = (Array.isArray(body.wishModes) ? body.wishModes : []).filter((x) => JOB_MODES.includes(x));
+  const wishSalary = money(body.wishSalary, 'Gehaltswunsch');
+  const wishSalaryPeriod = oneOf(body.wishSalaryPeriod, PERIODS, 'year');
+  const skills = list(body.skills, { maxItems: 20, maxLen: 30, field: 'Faehigkeiten' });
+
+  const experiences = [];
+  if (body.experiences != null && !Array.isArray(body.experiences)) fail(400, 'Berufserfahrung ist ungueltig.');
+  for (const e of body.experiences || []) {
+    if (experiences.length >= 15) fail(400, 'Berufserfahrung: hoechstens 15 Eintraege.');
+    const title = text(e && e.title, { min: 2, max: 100, field: 'Position' });
+    const company = text(e && e.company, { min: 2, max: 100, field: 'Unternehmen' });
+    const from = month(e && e.from, 'Beginn'); if (!from) fail(400, 'Bitte bei jeder Station den Beginn angeben.');
+    const current = e.current === true;
+    const to = current ? '' : month(e.to, 'Ende');
+    if (!current && !to) fail(400, 'Bitte bei jeder Station das Ende angeben oder „aktuell“ waehlen.');
+    if (to && to < from) fail(400, `Station „${title}“: Das Ende liegt vor dem Beginn.`);
+    experiences.push({ title, company, from, to, current, description: text(e.description, { max: 800, field: 'Beschreibung' }) });
+  }
+  const education = [];
+  if (body.education != null && !Array.isArray(body.education)) fail(400, 'Ausbildung ist ungueltig.');
+  for (const e of body.education || []) {
+    if (education.length >= 10) fail(400, 'Ausbildung: hoechstens 10 Eintraege.');
+    const degree = text(e && e.degree, { min: 2, max: 100, field: 'Abschluss' });
+    const school = text(e && e.school, { min: 2, max: 100, field: 'Einrichtung' });
+    const from = month(e && e.from, 'Beginn');
+    const current = e.current === true;
+    const to = current ? '' : month(e.to, 'Ende');
+    if (from && to && to < from) fail(400, `Ausbildung „${degree}“: Das Ende liegt vor dem Beginn.`);
+    education.push({ degree, school, from, to, current });
+  }
+  const languages = [];
+  if (Array.isArray(body.languages)) {
+    if (body.languages.length > 8) fail(400, 'Sprachen: hoechstens 8 Eintraege.');
+    for (const l of body.languages) {
+      const name = text(l && l.name, { max: 30, field: 'Sprache' });
+      if (name) languages.push({ name, level: oneOf(l.level, LANG_LEVELS, 'good') });
+    }
+  }
+  const links = { linkedin: url(body.links && body.links.linkedin, 'LinkedIn-Adresse'), website: url(body.links && body.links.website, 'Webseite') };
+  const cv = body.cv ? cleanFile(storage, body.cv) : null;
+  const documents = [];
+  if (body.documents != null && !Array.isArray(body.documents)) fail(400, 'Unterlagen sind ungueltig.');
+  for (const d of body.documents || []) {
+    if (documents.length >= 6) fail(400, 'Hoechstens 6 weitere Unterlagen.');
+    documents.push(cleanFile(storage, d, { label: d && d.label ? d.label : '' }));
+  }
+  return { firstName, lastName, headline, city, country, email: mail, phone: tel, availability, availableFrom, workAuth, about, wishTypes, wishCategories, wishModes, wishSalary, wishSalaryPeriod, skills, experiences, education, languages, links, cv, documents };
+}
+
+// Fehlende Pflichtangaben fuer eine Bewerbung
+function seekerMissing(p) {
+  const miss = [];
+  if (!p) return ['profile'];
+  if (!p.firstName) miss.push('firstName');
+  if (!p.lastName) miss.push('lastName');
+  if (!p.headline) miss.push('headline');
+  if (!p.city) miss.push('city');
+  if (!p.email) miss.push('email');
+  if (!p.phone) miss.push('phone');
+  if (!p.cv && !(p.experiences || []).length) miss.push('cvOrExperience');
+  return miss;
+}
+function seekerCompleteness(p) {
+  if (!p) return 0;
+  const checks = [p.firstName && p.lastName, p.headline, p.city, p.email, p.phone, p.about, (p.experiences || []).length, (p.education || []).length, (p.skills || []).length, (p.languages || []).length, p.cv, (p.wishCategories || []).length || (p.wishTypes || []).length];
+  return Math.round((checks.filter(Boolean).length / checks.length) * 100);
+}
+const seekerOut = (p) => (p ? {
+  firstName: p.firstName, lastName: p.lastName, headline: p.headline, city: p.city, country: p.country, email: p.email, phone: p.phone,
+  availability: p.availability, availableFrom: p.availableFrom || '', workAuth: p.workAuth, about: p.about || '', wishTypes: p.wishTypes || [], wishCategories: p.wishCategories || [],
+  wishModes: p.wishModes || [], wishSalary: p.wishSalary == null ? null : p.wishSalary, wishSalaryPeriod: p.wishSalaryPeriod || 'year', skills: p.skills || [],
+  experiences: p.experiences || [], education: p.education || [], languages: p.languages || [], links: p.links || { linkedin: '', website: '' },
+  cv: fileOut(p.cv, true), documents: (p.documents || []).map((d) => fileOut(d, true)), updatedAt: p.updatedAt,
+  completeness: seekerCompleteness(p), missing: seekerMissing(p)
+} : null);
+
+// Das, was ein Arbeitgeber von einer Bewerbung sieht (Momentaufnahme zum Bewerbungszeitpunkt)
+function applicationOut(a, { user = null, job = null, employer = null, withProfile = false, internal = false } = {}) {
+  const base = {
+    id: a._id, jobId: a.jobId, status: a.status, createdAt: a.createdAt, updatedAt: a.updatedAt,
+    coverLetter: a.coverLetter || '', answers: a.answers || [], history: a.history || [],
+    message: a.lastMessage || ''
+  };
+  if (job) base.job = { id: job._id, title: job.title, city: job.city, type: job.type, status: job.status, questions: job.questions || [] };
+  if (employer) base.employer = employerOut(employer);
+  if (withProfile) {
+    const p = a.profile || {};
+    base.applicant = {
+      user: user ? userCard(user) : null, firstName: p.firstName, lastName: p.lastName, headline: p.headline, city: p.city, country: p.country,
+      email: p.email, phone: p.phone, availability: p.availability, availableFrom: p.availableFrom || '', workAuth: p.workAuth, about: p.about || '',
+      skills: p.skills || [], experiences: p.experiences || [], education: p.education || [], languages: p.languages || [], links: p.links || {},
+      wishSalary: p.wishSalary == null ? null : p.wishSalary, wishSalaryPeriod: p.wishSalaryPeriod || 'year'
+    };
+    base.files = (a.files || []).map(fileOut);
+    if (internal) { base.employerNote = a.employerNote || ''; base.rating = a.rating || 0; }
+  }
+  return base;
+}
+
+// Besucher-Zaehler: je Person und Stelle hoechstens einmal pro Stunde
+const viewSeen = new Map();
+function countView(key) {
+  const t = Date.now();
+  const last = viewSeen.get(key);
+  if (last && t - last < 3600000) return false;
+  viewSeen.set(key, t);
+  if (viewSeen.size > 20000) for (const [k, v] of viewSeen) if (t - v > 3600000) viewSeen.delete(k);
+  return true;
+}
+
+async function loadEmployers(db, ids) {
+  const unique = [...new Set(ids.filter(Boolean))];
+  if (!unique.length) return new Map();
+  const list2 = await db.collection('employers').find({ _id: { $in: unique } }).toArray();
+  return new Map(list2.map((e) => [e._id, e]));
+}
+
+function textOf(j) { return [j.title, j.summary, j.description, (j.skills || []).join(' '), j.city, (j.tasks || []).join(' '), (j.requirements || []).join(' ')].join(' ').toLowerCase(); }
+function relevance(j, words) {
+  let s = 0;
+  const title = j.title.toLowerCase(); const skills = (j.skills || []).join(' ').toLowerCase(); const all = textOf(j);
+  for (const w of words) {
+    if (title.includes(w)) s += 5;
+    if (skills.includes(w)) s += 3;
+    if (all.includes(w)) s += 1;
+  }
+  return s;
+}
+
+export function registerJobRoutes(r) {
+  const J = (db) => db.collection('jobs');
+
+  // ───────── Stellen suchen (oeffentlich) ─────────
+  r.get('/api/jobs', async (ctx) => {
+    const { db, query, user } = ctx;
+    const q = String(query.q || '').trim().toLowerCase().slice(0, 80);
+    const words = q.split(/\s+/).filter(Boolean).slice(0, 6);
+    const city = String(query.city || '').trim().toLowerCase().slice(0, 80);
+    const sort = oneOf(query.sort, ['new', 'relevance', 'salary'], q ? 'relevance' : 'new');
+    const page = intParam(query.page, { min: 1, max: 500, fallback: 1 });
+    const pick = (k, allowed) => String(query[k] || '').split(',').filter((x) => allowed.includes(x));
+    const cats = pick('category', JOB_CATEGORIES), types = pick('type', JOB_TYPES), modes = pick('mode', JOB_MODES), levels = pick('level', JOB_LEVELS);
+    const salaryMin = Number(query.salaryMin) > 0 ? Number(query.salaryMin) : 0;
+    const days = intParam(query.days, { min: 0, max: 365, fallback: 0 });
+    const employerId = query.employer ? String(query.employer).slice(0, 40) : '';
+    const today = todayStr();
+    const since = days ? new Date(Date.now() - days * 86400000).toISOString() : '';
+
+    const base = { status: 'active' };
+    if (employerId) base.employerId = employerId;
+    let all = (await J(db).find(base).sort({ createdAt: -1 }).limit(2000).toArray()).filter((j) => isLive(j, today));
+    if (words.length) all = all.filter((j) => { const t = textOf(j); return words.every((w) => t.includes(w)); });
+    if (city) all = all.filter((j) => (j.city + ' ' + (j.zip || '')).toLowerCase().includes(city));
+    if (since) all = all.filter((j) => j.createdAt >= since);
+    if (levels.length) all = all.filter((j) => levels.includes(j.level));
+    if (salaryMin) {
+      const yearly = (j) => { const v = j.salaryMax != null ? j.salaryMax : j.salaryMin; if (v == null || !j.showSalary) return -1; return j.salaryPeriod === 'hour' ? v * 1800 : j.salaryPeriod === 'month' ? v * 12 : v; };
+      all = all.filter((j) => yearly(j) >= salaryMin);
+    }
+    // Facetten: Anzahl je Bereich/Art/Ort-Typ, jeweils ohne den eigenen Filter
+    const facet = (key, skipFilter, values) => {
+      const out = {};
+      const subset = all.filter((j) => (skipFilter !== 'category' ? !cats.length || cats.includes(j.category) : true) && (skipFilter !== 'type' ? !types.length || types.includes(j.type) : true) && (skipFilter !== 'mode' ? !modes.length || modes.includes(j.mode) : true));
+      for (const v of values) out[v] = 0;
+      for (const j of subset) if (out[j[key]] != null) out[j[key]]++;
+      return out;
+    };
+    const facets = { category: facet('category', 'category', JOB_CATEGORIES), type: facet('type', 'type', JOB_TYPES), mode: facet('mode', 'mode', JOB_MODES) };
+    let res = all.filter((j) => (!cats.length || cats.includes(j.category)) && (!types.length || types.includes(j.type)) && (!modes.length || modes.includes(j.mode)));
+    if (sort === 'relevance' && words.length) res.sort((a, b) => relevance(b, words) - relevance(a, words) || (a.createdAt < b.createdAt ? 1 : -1));
+    else if (sort === 'salary') {
+      const top = (j) => (j.showSalary && (j.salaryMax != null || j.salaryMin != null) ? (j.salaryPeriod === 'hour' ? (j.salaryMax ?? j.salaryMin) * 1800 : j.salaryPeriod === 'month' ? (j.salaryMax ?? j.salaryMin) * 12 : (j.salaryMax ?? j.salaryMin)) : -1);
+      res.sort((a, b) => top(b) - top(a) || (a.createdAt < b.createdAt ? 1 : -1));
+    } else res.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+    const total = res.length;
+    const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    const slice = res.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+    const emp = await loadEmployers(db, slice.map((j) => j.employerId));
+    let saved = new Set(), applied = new Map();
+    if (user && slice.length) {
+      const ids = slice.map((j) => j._id);
+      const [s, a] = await Promise.all([
+        db.collection('jobsaves').find({ userId: user._id, jobId: { $in: ids } }).toArray(),
+        db.collection('applications').find({ applicantId: user._id, jobId: { $in: ids } }).toArray()
+      ]);
+      saved = new Set(s.map((x) => x.jobId)); applied = new Map(a.map((x) => [x.jobId, x.status]));
+    }
+    return { jobs: slice.map((j) => jobListOut(j, emp.get(j.employerId), { saved: saved.has(j._id), applied: applied.get(j._id) || null })), total, page, pages, facets };
+  });
+
+  // Kennzahlen fuer die Startseite der Jobboerse
+  r.get('/api/jobs/stats', async (ctx) => {
+    const today = todayStr();
+    const act = (await J(ctx.db).find({ status: 'active' }).limit(5000).toArray()).filter((j) => isLive(j, today));
+    return { jobs: act.length, employers: new Set(act.map((j) => j.employerId)).size, newThisWeek: act.filter((j) => j.createdAt >= new Date(Date.now() - 7 * 86400000).toISOString()).length };
+  });
+
+  // ───────── Arbeitgeber-Profil ─────────
+  r.get('/api/jobs/employer/me', async (ctx) => {
+    const e = await ctx.db.collection('employers').findOne({ _id: ctx.user._id });
+    return { employer: e ? employerOut(e, { full: true, own: true }) : null };
+  }, { auth: true });
+
+  r.put('/api/jobs/employer/me', async (ctx) => {
+    const { db, user, body, storage } = ctx;
+    ensureAdult(user);
+    rateLimit('emp:' + user._id, 20, 3600000);
+    const cur = await db.collection('employers').findOne({ _id: user._id });
+    if (!cur && body.acceptTerms !== true) fail(400, 'Bitte bestaetige die Arbeitgeber-Regeln.');
+    const doc = {
+      companyName: text(body.companyName, { min: 2, max: 80, field: 'Firmenname' }),
+      tagline: text(body.tagline, { max: 120, field: 'Slogan' }),
+      industry: oneOf(body.industry, JOB_CATEGORIES, 'other'),
+      size: oneOf(body.size, SIZES, ''),
+      city: text(body.city, { min: 2, max: 80, field: 'Sitz der Firma' }),
+      country: oneOf(body.country, COUNTRIES, 'DE'),
+      website: url(body.website, 'Webseite'),
+      description: text(body.description, { min: 30, max: 3000, field: 'Firmenbeschreibung' }),
+      email: email(body.email, 'Kontakt-E-Mail'),
+      phone: phone(body.phone, false),
+      founded: body.founded ? intParam(body.founded, { min: 1800, max: new Date().getFullYear(), fallback: 0 }) || null : null,
+      logo: null,
+      updatedAt: now()
+    };
+    if (body.logo) { storage.assertOwnMedia(body.logo); doc.logo = { url: body.logo.url, publicId: body.logo.publicId, resourceType: 'image' }; }
+    if (cur) {
+      if (cur.logo && (!doc.logo || doc.logo.publicId !== cur.logo.publicId)) storage.destroy(cur.logo.publicId, 'image');
+      await db.collection('employers').updateOne({ _id: user._id }, { $set: doc });
+    } else {
+      await db.collection('employers').insertOne({ _id: user._id, ...doc, verified: false, createdAt: now() });
+    }
+    return { employer: employerOut(await db.collection('employers').findOne({ _id: user._id }), { full: true, own: true }) };
+  }, { auth: true });
+
+  r.get('/api/jobs/employer/:id', async (ctx) => {
+    const e = await ctx.db.collection('employers').findOne({ _id: ctx.params.id });
+    if (!e) fail(404, 'Arbeitgeber nicht gefunden.');
+    const today = todayStr();
+    const jobs = (await J(ctx.db).find({ employerId: e._id, status: 'active' }).sort({ createdAt: -1 }).limit(100).toArray()).filter((j) => isLive(j, today));
+    return { employer: employerOut(e, { full: true }), jobs: jobs.map((j) => jobListOut(j, e)) };
+  });
+
+  // ───────── Bewerberprofil ─────────
+  r.get('/api/jobs/seeker/me', async (ctx) => {
+    const p = await ctx.db.collection('seekers').findOne({ _id: ctx.user._id });
+    return { profile: seekerOut(p), prefill: p ? null : { firstName: String(ctx.user.name || '').split(' ')[0] || '', lastName: String(ctx.user.name || '').split(' ').slice(1).join(' '), email: ctx.user.email || '' } };
+  }, { auth: true });
+
+  r.put('/api/jobs/seeker/me', async (ctx) => {
+    const { db, user, body, storage } = ctx;
+    ensureSeekerAge(user);
+    rateLimit('seek:' + user._id, 60, 3600000);
+    const doc = parseSeeker(storage, body);
+    const cur = await db.collection('seekers').findOne({ _id: user._id });
+    if (cur) await db.collection('seekers').updateOne({ _id: user._id }, { $set: { ...doc, updatedAt: now() } });
+    else await db.collection('seekers').insertOne({ _id: user._id, ...doc, createdAt: now(), updatedAt: now() });
+    return { profile: seekerOut(await db.collection('seekers').findOne({ _id: user._id })) };
+  }, { auth: true });
+
+  r.delete('/api/jobs/seeker/me', async (ctx) => {
+    await ctx.db.collection('seekers').deleteOne({ _id: ctx.user._id });
+    return { ok: true };
+  }, { auth: true });
+
+  // ───────── Merkliste ─────────
+  r.get('/api/jobs/saved', async (ctx) => {
+    const { db, user } = ctx;
+    const saves = await db.collection('jobsaves').find({ userId: user._id }).sort({ createdAt: -1 }).limit(200).toArray();
+    const jobs = saves.length ? await J(db).find({ _id: { $in: saves.map((s) => s.jobId) } }).toArray() : [];
+    const byId = new Map(jobs.map((j) => [j._id, j]));
+    const emp = await loadEmployers(db, jobs.map((j) => j.employerId));
+    const today = todayStr();
+    return { jobs: saves.map((s) => byId.get(s.jobId)).filter(Boolean).map((j) => ({ ...jobListOut(j, emp.get(j.employerId), { saved: true }), expired: !isLive(j, today) })) };
+  }, { auth: true });
+
+  // ───────── Meine Bewerbungen ─────────
+  r.get('/api/jobs/applications/mine', async (ctx) => {
+    const { db, user } = ctx;
+    const apps = await db.collection('applications').find({ applicantId: user._id }).sort({ createdAt: -1 }).limit(200).toArray();
+    const jobs = apps.length ? await J(db).find({ _id: { $in: apps.map((a) => a.jobId) } }).toArray() : [];
+    const byId = new Map(jobs.map((j) => [j._id, j]));
+    const emp = await loadEmployers(db, jobs.map((j) => j.employerId));
+    return { applications: apps.map((a) => { const j = byId.get(a.jobId); return { ...applicationOut(a, { job: j, employer: j ? emp.get(j.employerId) : null }), jobGone: !j }; }) };
+  }, { auth: true });
+
+  r.post('/api/jobs/applications/:id/withdraw', async (ctx) => {
+    const { db, user, params } = ctx;
+    const a = await db.collection('applications').findOne({ _id: params.id });
+    if (!a || a.applicantId !== user._id) fail(404, 'Bewerbung nicht gefunden.');
+    if (['withdrawn', 'hired'].includes(a.status)) fail(400, 'Diese Bewerbung kann nicht mehr zurueckgezogen werden.');
+    const history = [...(a.history || []), { status: 'withdrawn', at: now(), by: 'applicant' }];
+    await db.collection('applications').updateOne({ _id: a._id }, { $set: { status: 'withdrawn', updatedAt: now(), history } });
+    return { ok: true };
+  }, { auth: true });
+
+  // Einzelne Bewerbung: Bewerber selbst oder Arbeitgeber der Stelle
+  r.get('/api/jobs/applications/:id', async (ctx) => {
+    const { db, user, params } = ctx;
+    const a = await db.collection('applications').findOne({ _id: params.id });
+    if (!a) fail(404, 'Bewerbung nicht gefunden.');
+    const job = await J(db).findOne({ _id: a.jobId });
+    const isEmployer = a.employerId === user._id;
+    if (!isEmployer && a.applicantId !== user._id) fail(404, 'Bewerbung nicht gefunden.');
+    if (isEmployer && a.status === 'new') {
+      const history = [...(a.history || []), { status: 'viewed', at: now(), by: 'employer' }];
+      await db.collection('applications').updateOne({ _id: a._id }, { $set: { status: 'viewed', updatedAt: now(), history } });
+      a.status = 'viewed'; a.history = history;
+    }
+    const applicant = isEmployer ? (await db.collection('users').findOne({ _id: a.applicantId })) : null;
+    const emp = await db.collection('employers').findOne({ _id: a.employerId });
+    return { application: applicationOut(a, { user: applicant, job, employer: emp, withProfile: true, internal: isEmployer }), role: isEmployer ? 'employer' : 'applicant' };
+  }, { auth: true });
+
+  r.patch('/api/jobs/applications/:id', async (ctx) => {
+    const { db, user, params, body } = ctx;
+    const a = await db.collection('applications').findOne({ _id: params.id });
+    if (!a || a.employerId !== user._id) fail(404, 'Bewerbung nicht gefunden.');
+    if (a.status === 'withdrawn') fail(400, 'Die Bewerbung wurde zurueckgezogen.');
+    const set = { updatedAt: now() };
+    if (body.employerNote !== undefined) set.employerNote = text(body.employerNote, { max: 2000, field: 'Notiz' });
+    if (body.rating !== undefined) set.rating = intParam(body.rating, { min: 0, max: 5, fallback: 0 });
+    let changed = false;
+    if (body.status !== undefined) {
+      const status = oneOf(body.status, EMPLOYER_SETTABLE, null);
+      if (!status) fail(400, 'Ungueltiger Status.');
+      const message = text(body.message || '', { max: 1000, field: 'Nachricht' });
+      if (status !== a.status) {
+        changed = true;
+        set.status = status;
+        if (message) set.lastMessage = message; else if (NOTIFY_STATUSES.includes(status)) set.lastMessage = '';
+        set.history = [...(a.history || []), { status, at: now(), by: 'employer', message }];
+      }
+    }
+    await db.collection('applications').updateOne({ _id: a._id }, { $set: set });
+    if (changed && NOTIFY_STATUSES.includes(set.status)) {
+      const job = await J(db).findOne({ _id: a.jobId });
+      const emp = await db.collection('employers').findOne({ _id: a.employerId });
+      const co = emp ? emp.companyName : 'Ein Arbeitgeber';
+      const labels = { shortlisted: ['hat deine Bewerbung in die engere Auswahl genommen', 'shortlisted your application'], interview: ['laedt dich zu einem Gespraech ein', 'invites you to an interview'], offer: ['macht dir ein Angebot', 'is making you an offer'], hired: ['hat dich eingestellt', 'has hired you'], rejected: ['hat sich gegen deine Bewerbung entschieden', 'has decided against your application'] }[set.status];
+      await notify(db, a.applicantId, 'job', user, { link: '#/jobs/application/' + a._id, text: `${co} ${labels[0]} (${job ? job.title : 'Stelle'}).`, textEn: `${co} ${labels[1]} (${job ? job.title : 'job'}).` });
+    }
+    return { application: applicationOut(await db.collection('applications').findOne({ _id: a._id }), { withProfile: true, internal: true }) };
+  }, { auth: true });
+
+  // ───────── Arbeitgeber: eigene Stellen ─────────
+  r.get('/api/jobs/mine', async (ctx) => {
+    const { db, user } = ctx;
+    const jobs = await J(db).find({ employerId: user._id }).sort({ createdAt: -1 }).limit(300).toArray();
+    const apps = jobs.length ? await db.collection('applications').find({ employerId: user._id }).limit(5000).toArray() : [];
+    const emp = await db.collection('employers').findOne({ _id: user._id });
+    const today = todayStr();
+    return {
+      employer: emp ? employerOut(emp, { full: true }) : null,
+      jobs: jobs.map((j) => {
+        const mine = apps.filter((a) => a.jobId === j._id && a.status !== 'withdrawn');
+        const byStatus = {}; for (const s of APP_STATUSES) byStatus[s] = 0; for (const a of mine) byStatus[a.status]++;
+        return { ...jobListOut(j, emp), views: j.views || 0, applicants: mine.length, unseen: byStatus.new, byStatus, expiresAt: j.expiresAt, underReview: !!j.underReview, live: isLive(j, today), expired: j.expiresAt <= now() || (!!j.deadline && j.deadline < today) };
+      })
+    };
+  }, { auth: true });
+
+  r.post('/api/jobs', async (ctx) => {
+    const { db, user, body } = ctx;
+    ensureAdult(user);
+    rateLimit('jobnew:' + user._id, 20, 24 * 3600000);
+    const emp = await db.collection('employers').findOne({ _id: user._id });
+    if (!emp) fail(403, 'Lege zuerst ein Arbeitgeber-Profil an.', { code: 'NO_EMPLOYER' });
+    if (await J(db).countDocuments({ employerId: user._id, status: 'active' }) >= MAX_ACTIVE_JOBS) fail(400, `Du kannst hoechstens ${MAX_ACTIVE_JOBS} aktive Stellen gleichzeitig haben.`);
+    const doc = parseJob(body);
+    const dup = await J(db).findOne({ employerId: user._id, title: doc.title, city: doc.city, status: 'active' });
+    if (dup) fail(409, 'Eine aktive Stelle mit gleichem Titel und Ort existiert bereits.');
+    const id = newId();
+    await J(db).insertOne({ _id: id, employerId: user._id, ...doc, status: 'active', views: 0, applicantsCount: 0, createdAt: now(), updatedAt: now(), expiresAt: new Date(Date.now() + JOB_LIFETIME_MS).toISOString() });
+    return { job: jobDetailOut(await J(db).findOne({ _id: id }), emp) };
+  }, { auth: true });
+
+  // ───────── Einzelne Stelle ─────────
+  r.get('/api/jobs/:id', async (ctx) => {
+    const { db, user, params, ip } = ctx;
+    const j = await J(db).findOne({ _id: params.id });
+    const mine = !!(j && user && j.employerId === user._id);
+    if (!j) fail(404, 'Stelle nicht gefunden.');
+    if (!mine && !canModerate(user) && (j.underReview || j.status === 'paused')) fail(404, 'Stelle nicht gefunden.');
+    const emp = await db.collection('employers').findOne({ _id: j.employerId });
+    if (!mine && countView((user ? user._id : ip) + ':' + j._id)) await J(db).updateOne({ _id: j._id }, { $inc: { views: 1 } });
+    let saved = false, applied = null;
+    if (user) {
+      saved = !!(await db.collection('jobsaves').findOne({ _id: user._id + ':' + j._id }));
+      const a = await db.collection('applications').findOne({ jobId: j._id, applicantId: user._id });
+      if (a) applied = { id: a._id, status: a.status };
+    }
+    const seeker = user ? await db.collection('seekers').findOne({ _id: user._id }) : null;
+    return { job: { ...jobDetailOut(j, emp, { saved, applied, mine }), live: isLive(j), closed: j.status === 'closed', mine, applied }, me: user ? { hasProfile: !!seeker, missing: seekerMissing(seeker), canApply: !mine } : null };
+  });
+
+  r.patch('/api/jobs/:id', async (ctx) => {
+    const { db, user, params, body } = ctx;
+    const j = await J(db).findOne({ _id: params.id });
+    if (!j || j.employerId !== user._id) fail(404, 'Stelle nicht gefunden.');
+    const set = { updatedAt: now() };
+    if (body.status !== undefined) {
+      const status = oneOf(body.status, ['active', 'paused', 'closed'], null);
+      if (!status) fail(400, 'Ungueltiger Status.');
+      if (j.underReview && status === 'active') fail(403, 'Diese Anzeige wird gerade vom Moderations-Team geprueft.');
+      set.status = status;
+      if (status === 'active' && j.expiresAt <= now()) set.expiresAt = new Date(Date.now() + JOB_LIFETIME_MS).toISOString();
+    }
+    if (body.title !== undefined || body.description !== undefined) Object.assign(set, parseJob({ ...j, ...body, deadline: body.deadline !== undefined ? body.deadline : (j.deadline && j.deadline >= todayStr() ? j.deadline : '') }));
+    await J(db).updateOne({ _id: j._id }, { $set: set });
+    const emp = await db.collection('employers').findOne({ _id: user._id });
+    return { job: jobDetailOut(await J(db).findOne({ _id: j._id }), emp) };
+  }, { auth: true });
+
+  r.post('/api/jobs/:id/renew', async (ctx) => {
+    const { db, user, params } = ctx;
+    const j = await J(db).findOne({ _id: params.id });
+    if (!j || j.employerId !== user._id) fail(404, 'Stelle nicht gefunden.');
+    if (j.underReview) fail(403, 'Diese Anzeige wird gerade vom Moderations-Team geprueft.');
+    await J(db).updateOne({ _id: j._id }, { $set: { status: 'active', expiresAt: new Date(Date.now() + JOB_LIFETIME_MS).toISOString(), updatedAt: now(), ...(j.deadline && j.deadline < todayStr() ? { deadline: '' } : {}) } });
+    return { ok: true };
+  }, { auth: true });
+
+  r.delete('/api/jobs/:id', async (ctx) => {
+    const { db, user, params } = ctx;
+    const j = await J(db).findOne({ _id: params.id });
+    if (!j) fail(404, 'Stelle nicht gefunden.');
+    const own = j.employerId === user._id;
+    if (!own && !canModerate(user)) fail(403, 'Keine Berechtigung.');
+    await J(db).deleteOne({ _id: j._id });
+    await db.collection('jobsaves').deleteMany({ jobId: j._id });
+    await db.collection('jobreports').deleteMany({ jobId: j._id });
+    // Bewerbungen bleiben fuer die Bewerber sichtbar (Verlauf), werden aber als „Stelle entfernt“ gekennzeichnet
+    if (!own) await notify(db, j.employerId, 'job', user, { link: '#/jobs/manage', text: `Deine Anzeige „${j.title}“ wurde vom Moderations-Team entfernt.`, textEn: `Your listing “${j.title}” was removed by the moderation team.` });
+    return { ok: true };
+  }, { auth: true });
+
+  // ───────── Merken / Melden ─────────
+  r.post('/api/jobs/:id/save', async (ctx) => {
+    const { db, user, params } = ctx;
+    rateLimit('jobsave:' + user._id, 200, 3600000);
+    const j = await J(db).findOne({ _id: params.id });
+    if (!j) fail(404, 'Stelle nicht gefunden.');
+    await db.collection('jobsaves').updateOne({ _id: user._id + ':' + j._id }, { $set: { userId: user._id, jobId: j._id, createdAt: now() } }, { upsert: true });
+    return { saved: true };
+  }, { auth: true });
+  r.delete('/api/jobs/:id/save', async (ctx) => {
+    await ctx.db.collection('jobsaves').deleteOne({ _id: ctx.user._id + ':' + ctx.params.id });
+    return { saved: false };
+  }, { auth: true });
+
+  r.post('/api/jobs/:id/report', async (ctx) => {
+    const { db, user, params, body } = ctx;
+    rateLimit('jobrep:' + user._id, 20, 3600000);
+    const j = await J(db).findOne({ _id: params.id });
+    if (!j) fail(404, 'Stelle nicht gefunden.');
+    if (j.employerId === user._id) fail(400, 'Eigene Anzeigen kannst du nicht melden.');
+    const reason = oneOf(body.reason, ['scam', 'fee', 'discrimination', 'misleading', 'illegal', 'other'], null);
+    if (!reason) fail(400, 'Bitte einen Grund waehlen.');
+    const note = text(body.note || '', { max: 500, field: 'Hinweis' });
+    await db.collection('jobreports').updateOne({ _id: user._id + ':' + j._id }, { $set: { jobId: j._id, reporterId: user._id, reason, note, createdAt: now() } }, { upsert: true });
+    const n = await db.collection('jobreports').countDocuments({ jobId: j._id });
+    if (n >= REPORT_HIDE_AT && !j.underReview) await J(db).updateOne({ _id: j._id }, { $set: { underReview: true, reviewAt: now() } });
+    return { ok: true };
+  }, { auth: true });
+
+  // ───────── Bewerben ─────────
+  r.post('/api/jobs/:id/apply', async (ctx) => {
+    const { db, user, params, body, storage } = ctx;
+    ensureSeekerAge(user);
+    rateLimit('apply:' + user._id, 30, 3600000);
+    const j = await J(db).findOne({ _id: params.id });
+    if (!j || !isLive(j)) fail(404, 'Diese Stelle ist nicht mehr verfuegbar.');
+    if (j.employerId === user._id) fail(400, 'Du kannst dich nicht auf deine eigene Stelle bewerben.');
+    const profile = await db.collection('seekers').findOne({ _id: user._id });
+    const miss = seekerMissing(profile);
+    if (miss.length) fail(400, 'Bitte vervollstaendige zuerst dein Bewerberprofil.', { code: 'PROFILE_INCOMPLETE', missing: miss });
+    const prev = await db.collection('applications').findOne({ jobId: j._id, applicantId: user._id });
+    if (prev && prev.status !== 'withdrawn') fail(409, 'Du hast dich bereits auf diese Stelle beworben.', { code: 'ALREADY_APPLIED' });
+
+    const coverLetter = text(body.coverLetter, { max: 3000, field: 'Anschreiben' });
+    const qs = j.questions || [];
+    const given = Array.isArray(body.answers) ? body.answers : [];
+    const answers = qs.map((q, i) => {
+      const a = text(given[i], { max: 1000, field: 'Antwort' });
+      if (!a) fail(400, `Bitte beantworte die Frage: „${q}“`);
+      return { question: q, answer: a };
+    });
+    // Unterlagen: Auswahl aus dem Profil (ueber URL) + einmalige Zusatzdateien
+    const pool = [...(profile.cv ? [{ ...profile.cv, label: 'Lebenslauf' }] : []), ...(profile.documents || [])];
+    const wanted = Array.isArray(body.fileUrls) ? body.fileUrls : pool.map((f) => f.url);
+    const files = pool.filter((f) => wanted.includes(f.url));
+    const extra = Array.isArray(body.extraFiles) ? body.extraFiles : [];
+    if (extra.length > 3) fail(400, 'Hoechstens 3 Zusatzdateien pro Bewerbung.');
+    for (const f of extra) files.push(cleanFile(storage, f, { label: f && f.label ? f.label : 'Zusatzdatei' }));
+
+    const snap = seekerOut(profile); delete snap.cv; delete snap.documents; delete snap.completeness; delete snap.missing; delete snap.updatedAt;
+    const doc = { jobId: j._id, employerId: j.employerId, applicantId: user._id, status: 'new', profile: snap, coverLetter, answers, files, createdAt: now(), updatedAt: now(), history: [{ status: 'new', at: now(), by: 'applicant' }], employerNote: '', rating: 0 };
+    let id;
+    if (prev) { id = prev._id; await db.collection('applications').updateOne({ _id: id }, { $set: { ...doc, createdAt: prev.createdAt, reappliedAt: now() } }); } else { id = newId(); await db.collection('applications').insertOne({ _id: id, ...doc }); await J(db).updateOne({ _id: j._id }, { $inc: { applicantsCount: 1 } }); }
+    await notify(db, j.employerId, 'job', user, { link: '#/jobs/application/' + id, text: `Neue Bewerbung von ${profile.firstName} ${profile.lastName} auf „${j.title}“.`, textEn: `New application from ${profile.firstName} ${profile.lastName} for “${j.title}”.` });
+    return { application: applicationOut(await db.collection('applications').findOne({ _id: id }), { job: j }) };
+  }, { auth: true });
+
+  // Bewerbungen einer Stelle (nur Arbeitgeber)
+  r.get('/api/jobs/:id/applications', async (ctx) => {
+    const { db, user, params, query } = ctx;
+    const j = await J(db).findOne({ _id: params.id });
+    if (!j || j.employerId !== user._id) fail(404, 'Stelle nicht gefunden.');
+    const status = oneOf(query.status, APP_STATUSES, '');
+    const f = { jobId: j._id }; if (status) f.status = status;
+    const apps = await db.collection('applications').find(f).sort({ createdAt: -1 }).limit(500).toArray();
+    return {
+      job: { id: j._id, title: j.title, city: j.city, status: j.status },
+      applications: apps.map((a) => { const p = a.profile || {}; return { id: a._id, status: a.status, createdAt: a.createdAt, rating: a.rating || 0, name: `${p.firstName || ''} ${p.lastName || ''}`.trim(), headline: p.headline || '', city: p.city || '', availability: p.availability, availableFrom: p.availableFrom || '', hasCv: (a.files || []).length > 0, files: (a.files || []).length, experienceYears: yearsOf(p.experiences) }; })
+    };
+  }, { auth: true });
+
+  // ───────── Moderation ─────────
+  r.get('/api/jobs/admin/flagged', async (ctx) => {
+    if (!canModerate(ctx.user)) fail(403, 'Nur das Moderations-Team hat Zugriff.');
+    const jobs = await J(ctx.db).find({ underReview: true }).sort({ reviewAt: -1 }).limit(100).toArray();
+    const emp = await loadEmployers(ctx.db, jobs.map((j) => j.employerId));
+    const reps = jobs.length ? await ctx.db.collection('jobreports').find({ jobId: { $in: jobs.map((j) => j._id) } }).toArray() : [];
+    return { jobs: jobs.map((j) => ({ ...jobListOut(j, emp.get(j.employerId)), reports: reps.filter((x) => x.jobId === j._id).map((x) => ({ reason: x.reason, note: x.note })) })) };
+  }, { auth: true });
+
+  r.post('/api/jobs/:id/review', async (ctx) => {
+    if (!canModerate(ctx.user)) fail(403, 'Nur das Moderations-Team hat Zugriff.');
+    const j = await J(ctx.db).findOne({ _id: ctx.params.id });
+    if (!j) fail(404, 'Stelle nicht gefunden.');
+    await J(ctx.db).updateOne({ _id: j._id }, { $set: { underReview: false } });
+    await ctx.db.collection('jobreports').deleteMany({ jobId: j._id });
+    return { ok: true };
+  }, { auth: true });
+
+  r.post('/api/jobs/employer/:id/verify', async (ctx) => {
+    if (!canModerate(ctx.user)) fail(403, 'Nur das Moderations-Team hat Zugriff.');
+    const e = await ctx.db.collection('employers').findOne({ _id: ctx.params.id });
+    if (!e) fail(404, 'Arbeitgeber nicht gefunden.');
+    const verified = ctx.body.verified !== false;
+    await ctx.db.collection('employers').updateOne({ _id: e._id }, { $set: { verified } });
+    return { verified };
+  }, { auth: true });
+}
+
+function yearsOf(experiences) {
+  let months = 0;
+  const nowM = new Date().toISOString().slice(0, 7);
+  for (const e of experiences || []) {
+    const from = e.from, to = e.current ? nowM : e.to;
+    if (!from || !to) continue;
+    const m = (Number(to.slice(0, 4)) - Number(from.slice(0, 4))) * 12 + (Number(to.slice(5)) - Number(from.slice(5)));
+    if (m > 0) months += m;
+  }
+  return Math.round((months / 12) * 10) / 10;
+}
+
+// Aufraeumen beim Loeschen eines Kontos
+export async function purgeJobData(db, userId) {
+  await Promise.all([
+    db.collection('seekers').deleteOne({ _id: userId }),
+    db.collection('employers').deleteOne({ _id: userId }),
+    db.collection('jobs').deleteMany({ employerId: userId }),
+    db.collection('applications').deleteMany({ $or: [{ applicantId: userId }, { employerId: userId }] }),
+    db.collection('jobsaves').deleteMany({ userId }),
+    db.collection('jobreports').deleteMany({ reporterId: userId })
+  ]);
+}
