@@ -368,6 +368,11 @@ export function registerJobRoutes(r) {
       const yearly = (j) => { const v = j.salaryMax != null ? j.salaryMax : j.salaryMin; if (v == null || !j.showSalary) return -1; return j.salaryPeriod === 'hour' ? v * 1800 : j.salaryPeriod === 'month' ? v * 12 : v; };
       all = all.filter((j) => yearly(j) >= salaryMin);
     }
+    const countries = pick('country', COUNTRIES), edus = pick('education', EDUCATIONS);
+    if (countries.length) all = all.filter((j) => countries.includes(j.country));
+    if (edus.length) all = all.filter((j) => edus.includes(j.education || 'none') || (!j.education && edus.includes('none')));
+    if (query.withSalary === '1') all = all.filter((j) => salaryOut(j));
+    if (query.verified === '1') { const ev = await loadEmployers(db, all.map((j) => j.employerId)); all = all.filter((j) => ev.get(j.employerId) && ev.get(j.employerId).verified); }
     // Facetten: Anzahl je Bereich/Art/Ort-Typ, jeweils ohne den eigenen Filter
     const facet = (key, skipFilter, values) => {
       const out = {};
@@ -398,6 +403,41 @@ export function registerJobRoutes(r) {
     }
     return { jobs: slice.map((j) => jobListOut(j, emp.get(j.employerId), { saved: saved.has(j._id), applied: applied.get(j._id) || null })), total, page, pages, facets };
   });
+
+  // Orts-Vorschlaege aus den aktuell offenen Stellen
+  r.get('/api/jobs/locations', async (ctx) => {
+    const q = String(ctx.query.q || '').trim().toLowerCase().slice(0, 60);
+    const today = todayStr();
+    const act = (await J(ctx.db).find({ status: 'active' }).limit(3000).toArray()).filter((j) => isLive(j, today));
+    const map = new Map();
+    for (const j of act) { const k = j.city.trim(); const e = map.get(k.toLowerCase()) || { city: k, country: j.country, count: 0 }; e.count++; map.set(k.toLowerCase(), e); }
+    let out = [...map.values()];
+    if (q) out = out.filter((x) => x.city.toLowerCase().includes(q));
+    out.sort((a, b) => (a.city.toLowerCase().startsWith(q) ? 0 : 1) - (b.city.toLowerCase().startsWith(q) ? 0 : 1) || b.count - a.count);
+    return { locations: out.slice(0, 8) };
+  });
+
+  // ───────── Suchauftraege (Benachrichtigung bei neuen passenden Stellen) ─────────
+  r.get('/api/jobs/alerts', async (ctx) => {
+    const list2 = await ctx.db.collection('jobalerts').find({ userId: ctx.user._id }).sort({ createdAt: -1 }).limit(20).toArray();
+    return { alerts: list2.map((a) => ({ id: a._id, name: a.name, filters: a.filters, createdAt: a.createdAt })) };
+  }, { auth: true });
+  r.post('/api/jobs/alerts', async (ctx) => {
+    const { db, user, body } = ctx;
+    rateLimit('jalert:' + user._id, 30, 3600000);
+    if (await db.collection('jobalerts').countDocuments({ userId: user._id }) >= 10) fail(400, 'Du kannst hoechstens 10 Suchauftraege speichern.');
+    const f = body.filters && typeof body.filters === 'object' ? body.filters : {};
+    const arr = (v, allowed) => (Array.isArray(v) ? v : []).filter((x) => allowed.includes(x));
+    const filters = { q: text(f.q || '', { max: 80, field: 'Suchbegriff' }), city: text(f.city || '', { max: 80, field: 'Ort' }), category: arr(f.category, JOB_CATEGORIES), type: arr(f.type, JOB_TYPES), mode: arr(f.mode, JOB_MODES), level: arr(f.level, JOB_LEVELS), education: arr(f.education, EDUCATIONS), country: arr(f.country, COUNTRIES), salaryMin: Number(f.salaryMin) > 0 ? Number(f.salaryMin) : 0, withSalary: f.withSalary === true, verified: f.verified === true };
+    const name = text(body.name || '', { max: 60, field: 'Name' }) || [filters.q, filters.city].filter(Boolean).join(' · ') || 'Alle Stellen';
+    const id = newId();
+    await db.collection('jobalerts').insertOne({ _id: id, userId: user._id, name, filters, createdAt: now() });
+    return { alert: { id, name, filters } };
+  }, { auth: true });
+  r.delete('/api/jobs/alerts/:id', async (ctx) => {
+    await ctx.db.collection('jobalerts').deleteOne({ _id: ctx.params.id, userId: ctx.user._id });
+    return { ok: true };
+  }, { auth: true });
 
   // Kennzahlen fuer die Startseite der Jobboerse
   r.get('/api/jobs/stats', async (ctx) => {
@@ -582,7 +622,9 @@ export function registerJobRoutes(r) {
     if (dup) fail(409, 'Eine aktive Stelle mit gleichem Titel und Ort existiert bereits.');
     const id = newId();
     await J(db).insertOne({ _id: id, employerId: user._id, ...doc, status: 'active', views: 0, applicantsCount: 0, createdAt: now(), updatedAt: now(), expiresAt: new Date(Date.now() + JOB_LIFETIME_MS).toISOString() });
-    return { job: jobDetailOut(await J(db).findOne({ _id: id }), emp) };
+    const created = await J(db).findOne({ _id: id });
+    notifyAlerts(db, created, emp, user).catch((e) => console.warn('Suchauftraege:', e.message));
+    return { job: jobDetailOut(created, emp) };
   }, { auth: true });
 
   // ───────── Einzelne Stelle ─────────
@@ -754,6 +796,27 @@ export function registerJobRoutes(r) {
   }, { auth: true });
 }
 
+function alertMatches(j, f, emp) {
+  const t = textOf(j);
+  if (f.q && !f.q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => t.includes(w))) return false;
+  if (f.city && !(j.city + ' ' + (j.zip || '')).toLowerCase().includes(f.city.toLowerCase())) return false;
+  for (const [k, key] of [['category', 'category'], ['type', 'type'], ['mode', 'mode'], ['level', 'level'], ['country', 'country']]) if ((f[k] || []).length && !f[k].includes(j[key])) return false;
+  if ((f.education || []).length && !f.education.includes(j.education || 'none')) return false;
+  if (f.withSalary && !salaryOut(j)) return false;
+  if (f.verified && !(emp && emp.verified)) return false;
+  if (f.salaryMin) { const v = j.salaryMax != null ? j.salaryMax : j.salaryMin; if (v == null || !j.showSalary) return false; const y = j.salaryPeriod === 'hour' ? v * 1800 : j.salaryPeriod === 'month' ? v * 12 : v; if (y < f.salaryMin) return false; }
+  return true;
+}
+async function notifyAlerts(db, job, emp, actor) {
+  const alerts = await db.collection('jobalerts').find({}).limit(5000).toArray();
+  const done = new Set();
+  for (const a of alerts) {
+    if (a.userId === actor._id || done.has(a.userId) || !alertMatches(job, a.filters || {}, emp)) continue;
+    done.add(a.userId);
+    await notify(db, a.userId, 'job', actor, { link: '#/jobs/view/' + job._id, text: `Neue Stelle zu deinem Suchauftrag „${a.name}“: ${job.title} (${emp ? emp.companyName : ''}).`, textEn: `New job for your saved search “${a.name}”: ${job.title} (${emp ? emp.companyName : ''}).` });
+  }
+}
+
 function yearsOf(experiences) {
   let months = 0;
   const nowM = new Date().toISOString().slice(0, 7);
@@ -774,6 +837,7 @@ export async function purgeJobData(db, userId) {
     db.collection('jobs').deleteMany({ employerId: userId }),
     db.collection('applications').deleteMany({ $or: [{ applicantId: userId }, { employerId: userId }] }),
     db.collection('jobsaves').deleteMany({ userId }),
-    db.collection('jobreports').deleteMany({ reporterId: userId })
+    db.collection('jobreports').deleteMany({ reporterId: userId }),
+    db.collection('jobalerts').deleteMany({ userId })
   ]);
 }
