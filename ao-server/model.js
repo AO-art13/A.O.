@@ -126,6 +126,8 @@ export function privateUser(user) {
     bannerUrl: user.bannerUrl || '',
     gender: user.gender || null,
     genderVersion: user.genderVersion || null,
+    rulesVersion: user.rulesVersion || null,
+    rulesAcceptedAt: user.rulesAcceptedAt || null,
     womenVerified: !!user.womenVerified,
     verifier: isReviewer(user),
     moderator: user.moderator === true,

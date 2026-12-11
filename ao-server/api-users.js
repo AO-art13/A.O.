@@ -105,6 +105,17 @@ export function registerUserRoutes(r) {
   });
 
   // Eigenes Profil bearbeiten
+  // Regeln: jede Person bestaetigt sie einmalig pro Konto (und erneut bei neuer Regel-Version)
+  r.post('/api/users/me/rules', async (ctx) => {
+    const { db, user, body } = ctx;
+    const version = str(String(body.version || ''), { max: 40, field: 'Version' });
+    if (!version) fail(400, 'Version fehlt.');
+    if (body.accepted !== true) fail(400, 'Die Regeln muessen vollstaendig bestaetigt werden.');
+    const at = now();
+    await db.collection('users').updateOne({ _id: user._id }, { $set: { rulesVersion: version, rulesAcceptedAt: at } });
+    return { ok: true, rulesVersion: version, rulesAcceptedAt: at };
+  }, { auth: true });
+
   r.patch('/api/users/me', async (ctx) => {
     const { db, body, user, storage } = ctx;
     const set = {};
