@@ -154,7 +154,7 @@ export async function enforceGenderSeparation(db) {
     const g = new Map(users.map((u) => [u._id, isOwner(u) ? want : u.gender]));
     for (const m of mems) {
       const ug = g.get(m.userId);
-      if (ug !== want) {
+      if (ug !== want && !m.ownerAdded) {
         await db.collection('memberships').deleteOne({ _id: m._id });
         await db.collection('joinRequests').deleteMany({ chatId: c._id, userId: m.userId });
         removed++;
@@ -181,7 +181,7 @@ export async function getMembership(db, chatId, userId, required = true) {
     const chat = await db.collection('chats').findOne({ _id: chatId }, { projection: { type: 1, womenOnly: 1, genderRestriction: 1 } });
     if (chat && chat.type === 'group' && restrictionOf(chat) !== 'all') {
       const u = await db.collection('users').findOne({ _id: userId }, { projection: { gender: 1, username: 1, usernameLower: 1 } });
-      if (!u || !genderMatches(u, chat)) { await db.collection('memberships').deleteOne({ _id: m._id }); m = null; }
+      if (!m.ownerAdded && (!u || !genderMatches(u, chat))) { await db.collection('memberships').deleteOne({ _id: m._id }); m = null; }
     }
   }
   if (!m && required) fail(403, 'Du bist kein Mitglied dieses Chats.');
@@ -320,11 +320,12 @@ async function addPeopleToGroup(db, chat, actor, ids) {
     try {
       if (!t || t._id === actor._id) continue;
       if ((t.blockedIds || []).includes(actor._id) || (chat.bannedIds || []).includes(t._id)) throw new Error('kann nicht hinzugefügt werden');
-      if (!canEnter(t, chat)) throw new Error('darf nicht in diese Gruppe');
+      const viaOwner = isOwner(actor) && !canEnter(t, chat);   // nur der Betreiber darf auch ueber die Geschlechtergrenze hinweg aufnehmen
+      if (!viaOwner && !canEnter(t, chat)) throw new Error('darf nicht in diese Gruppe');
       if (await getMembership(db, chat._id, t._id, false)) throw new Error('ist schon Mitglied');
       if (cfg.maxMembers > 0 && (await memberCount(db, chat._id)) >= cfg.maxMembers) throw new Error('Gruppe ist voll');
       try { await assertGroupLimit(db, t._id); } catch { throw new Error('ist schon in zu vielen Gruppen'); }
-      await addMember(db, chat._id, t._id, 'member');
+      await addMember(db, chat._id, t._id, 'member', viaOwner ? { ownerAdded: true } : {});
       await notify(db, t._id, 'group-invite', actor, {
         link: `#/chat/${chat._id}`, chatId: chat._id,
         text: `${actor.name} hat dich zur Gruppe „${chat.name}“ hinzugefügt.`, textEn: `${actor.name} added you to the group “${chat.name}”.`
@@ -342,7 +343,7 @@ export function registerChatRoutes(r) {
     const { db, user } = ctx;
     const memberships = await db.collection('memberships').find({ userId: user._id, hidden: { $ne: true } }).toArray();
     if (!memberships.length) return { chats: [] };
-    const chats = (await db.collection('chats').find({ _id: { $in: memberships.map((m) => m.chatId) } }).toArray()).filter((c) => c.type !== 'group' || genderMatches(user, c));
+    const chats = (await db.collection('chats').find({ _id: { $in: memberships.map((m) => m.chatId) } }).toArray()).filter((c) => c.type !== 'group' || genderMatches(user, c) || memberships.some((mm) => mm.chatId === c._id && mm.ownerAdded));
     const otherIds = chats.filter((c) => c.type === 'dm').flatMap((c) => c.memberIds);
     const usersMap = await loadUsersMap(db, otherIds);
     const byId = new Map(memberships.map((m) => [m.chatId, m]));
@@ -675,7 +676,7 @@ export function registerChatRoutes(r) {
     const usersMap = await loadUsersMap(db, members.map((m) => m.userId));
     const summary = await chatSummary(db, chat, me, user, usersMap);
     const roleOrder = { owner: 0, admin: 1, member: 2 };
-    const memberList = members.filter((m) => usersMap.has(m.userId) && genderMatches(usersMap.get(m.userId), chat)).map((m) => {
+    const memberList = members.filter((m) => usersMap.has(m.userId) && (m.ownerAdded || genderMatches(usersMap.get(m.userId), chat))).map((m) => {
       const u = usersMap.get(m.userId);
       return { ...userCard(u), role: m.role, silenced: !!(m.mutedUntil && m.mutedUntil > now()), online: isOnline(u), lastSeenAt: mergeSettings(u.settings).privacy.showOnline ? u.lastSeenAt : null, isMe: u._id === user._id };
     }).sort((a, b) => (b.isMe - a.isMe) || (roleOrder[a.role] - roleOrder[b.role]) || (b.online - a.online) || a.name.localeCompare(b.name));

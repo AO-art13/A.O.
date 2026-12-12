@@ -3,6 +3,7 @@
 //  Datenexport und Konto loeschen
 // ─────────────────────────────────────────────────────────────
 import { purgeJobData } from './api-jobs.js';
+import { isOwner } from './api-admin.js';
 import { now, newId, fail, str, rateLimit, intParam } from './core.js';
 import { requestParentConsent } from './api-auth.js';
 import { mailEnabled, sendMail, siteUrl, jobMailHtml } from './mailer.js';
@@ -224,6 +225,10 @@ export function registerUserRoutes(r) {
       $or: [{ name: searchRegex(q) }, { username: searchRegex(q) }]
     }).limit(30).toArray();
     const viewerId = ctx.user ? ctx.user._id : null;
+    if (ctx.user && isOwner(ctx.user)) {   // Betreiber sieht alle Personen beider Bereiche
+      const all = await ctx.db.collection('users').find({ $or: [{ name: searchRegex(q) }, { username: searchRegex(q) }] }).limit(40).toArray();
+      return { users: all.filter((x) => x._id !== viewerId).slice(0, 30).map((x) => ({ ...userCard(x), gender: x.gender || null, online: isOnline(x), followersCount: x.followersCount || 0 })) };
+    }
     return {
       users: list
         .filter((u) => u._id === viewerId || mergeSettings(u.settings).privacy.showInSearch)
