@@ -308,6 +308,33 @@ async function chatSummary(db, chat, membership, viewer, usersMap) {
   return out;
 }
 
+// Personen direkt in eine Gruppe aufnehmen (Admin-Recht bzw. beim Gruenden). Jede Person wird einzeln geprueft;
+// wer nicht darf (Geschlechtertrennung, gesperrt, voll, Gruppenlimit ...), wird uebersprungen und mit Grund gemeldet.
+async function addPeopleToGroup(db, chat, actor, ids) {
+  const added = [], skipped = [];
+  const cfg = groupConfig(chat);
+  for (const id of [...new Set((ids || []).map(String))].slice(0, 29)) {
+    const t = await db.collection('users').findOne({ _id: id });
+    const nm = t ? t.name : '?';
+    try {
+      if (!t || t._id === actor._id) continue;
+      if ((t.blockedIds || []).includes(actor._id) || (chat.bannedIds || []).includes(t._id)) throw new Error('kann nicht hinzugefügt werden');
+      if (!canEnter(t, chat)) throw new Error('darf nicht in diese Gruppe');
+      if (await getMembership(db, chat._id, t._id, false)) throw new Error('ist schon Mitglied');
+      if (cfg.maxMembers > 0 && (await memberCount(db, chat._id)) >= cfg.maxMembers) throw new Error('Gruppe ist voll');
+      try { await assertGroupLimit(db, t._id); } catch { throw new Error('ist schon in zu vielen Gruppen'); }
+      await addMember(db, chat._id, t._id, 'member');
+      await notify(db, t._id, 'group-invite', actor, {
+        link: `#/chat/${chat._id}`, chatId: chat._id,
+        text: `${actor.name} hat dich zur Gruppe „${chat.name}“ hinzugefügt.`, textEn: `${actor.name} added you to the group “${chat.name}”.`
+      });
+      added.push({ id: t._id, name: nm });
+    } catch (e) { skipped.push({ id, name: nm, reason: e.message }); }
+  }
+  if (added.length) await systemMessage(db, chat, `${actor.name} hat ${added.slice(0, 5).map((a) => a.name).join(', ')}${added.length > 5 ? ` und ${added.length - 5} weitere` : ''} hinzugefügt.`).catch(() => {});
+  return { added, skipped };
+}
+
 export function registerChatRoutes(r) {
   // Alle Chats des Nutzers (Gruppen + PN)
   r.get('/api/chats', async (ctx) => {
@@ -430,7 +457,8 @@ export function registerChatRoutes(r) {
     await db.collection('chats').insertOne(chat);
     await addMember(db, chat._id, user._id, 'owner');
     await systemMessage(db, chat, `${user.name} hat die Gruppe „${name}“ erstellt.`);
-    return { chatId: chat._id };
+    const people = Array.isArray(body.memberIds) && body.memberIds.length ? await addPeopleToGroup(db, chat, user, body.memberIds) : { added: [], skipped: [] };
+    return { chatId: chat._id, added: people.added.length, skipped: people.skipped };
   }, { auth: true });
 
   // Zufaellige offene Gruppe finden ("Shuffle")
@@ -444,6 +472,19 @@ export function registerChatRoutes(r) {
     await addMember(db, chat._id, user._id, 'member');
     await systemMessage(db, chat, `${user.name} ist der Gruppe beigetreten.`);
     return { chatId: chat._id };
+  }, { auth: true });
+
+  // Admins (Ersteller/Admin) nehmen Personen direkt in die Gruppe auf – ohne Einladung und Zustimmung
+  r.post('/api/chats/:id/members', async (ctx) => {
+    const { db, user, params, body } = ctx;
+    rateLimit('grpadd:' + user._id, 20, 3600000);
+    const chat = await getChat(db, params.id);
+    if (chat.type !== 'group' || chat.system) fail(400, 'Hier kann man niemanden direkt hinzufügen.');
+    if (!isAdmin(await getMembership(db, chat._id, user._id))) fail(403, 'Das dürfen nur Admins der Gruppe.');
+    const ids = Array.isArray(body.userIds) ? body.userIds : (body.userId ? [body.userId] : []);
+    if (!ids.length) fail(400, 'Bitte wähle mindestens eine Person.');
+    const res = await addPeopleToGroup(db, chat, user, ids);
+    return { added: res.added, skipped: res.skipped };
   }, { auth: true });
 
   // Eine Person direkt in die Gruppe einladen (jedes Mitglied darf das): sie bekommt eine Benachrichtigung mit Beitrittslink
