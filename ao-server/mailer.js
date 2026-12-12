@@ -105,3 +105,10 @@ export function resetMail(user, token, lang = 'de') {
     text: (en ? 'Reset your password: ' : 'Passwort zurücksetzen: ') + link
   };
 }
+
+export function jobMailHtml(name, message, link, en) {
+  return layout(en ? 'Job board' : 'Jobbörse',
+    (en ? `Hi ${esc(name)}, ` : `Hallo ${esc(name)}, `) + esc(message),
+    en ? 'Open' : 'Ansehen', link,
+    en ? 'You can turn these emails off in Settings, Notifications.' : 'Diese E-Mails kannst du unter Einstellungen, Benachrichtigungen ausschalten.');
+}

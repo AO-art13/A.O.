@@ -23,6 +23,7 @@ import { migrateMainGroups } from './maingroups.js';
 import { registerAdminRoutes } from './api-admin.js';
 import { registerShopRoutes } from './api-shop.js';
 import { registerJobRoutes } from './api-jobs.js';
+import { registerErrorRoutes, setErrorDb, recordServerError } from './api-errors.js';
 import { registerReportRoutes } from './api-reports.js';
 import { registerVerifyRoutes } from './api-verify.js';
 import { registerSocialRoutes } from './api-social.js';
@@ -38,7 +39,7 @@ const MONGO_URI = env.MONGO_URI || env.MONGODB_URI || env.MONGO_URL || env.MONGO
 // Aktionen, die auch ohne bestaetigte E-Mail-Adresse erlaubt sind
 const UNVERIFIED_OK = [
   /^\/api\/auth\//, /^\/api\/users\/me(\/settings|\/birthdate)?\/?$/, /^\/api\/notifications\/read\/?$/,
-  /^\/api\/videos\/[^/]+\/(view|ad-view)\/?$/, /^\/api\/chats\/[^/]+\/state\/?$/, /^\/api\/reports\/?$/, /^\/api\/me\/history\/?$/
+  /^\/api\/videos\/[^/]+\/(view|ad-view)\/?$/, /^\/api\/chats\/[^/]+\/state\/?$/, /^\/api\/reports\/?$/, /^\/api\/errors\/?$/, /^\/api\/me\/history\/?$/
 ];
 
 const config = {
@@ -113,6 +114,8 @@ async function main() {
   registerAdminRoutes(router);
   registerShopRoutes(router);
   registerJobRoutes(router);
+  registerErrorRoutes(router);
+  setErrorDb(db);
   registerReportRoutes(router);
   registerVerifyRoutes(router);
   registerSocialRoutes(router);
@@ -202,6 +205,7 @@ async function main() {
         sendJson(res, err.status, { message: err.message, ...(err.extra || {}) });
       } else {
         console.error('Serverfehler:', err);
+        recordServerError(err, req.method + ' ' + String(req.url || '').split('?')[0]);
         sendJson(res, 500, { message: 'Interner Serverfehler. Bitte spaeter erneut versuchen.' });
       }
     }
@@ -211,6 +215,8 @@ async function main() {
   return server;
 }
 
+process.on('unhandledRejection', (e) => { console.error('Unbehandelte Zusage:', e); recordServerError(e, 'unhandledRejection'); });
+process.on('uncaughtException', (e) => { console.error('Unbehandelter Fehler:', e); recordServerError(e, 'uncaughtException'); setTimeout(() => process.exit(1), 800); });
 main().catch((err) => {
   console.error('Start fehlgeschlagen:', err);
   process.exit(1);

@@ -5,7 +5,7 @@
 import { purgeJobData } from './api-jobs.js';
 import { now, newId, fail, str, rateLimit, intParam } from './core.js';
 import { requestParentConsent } from './api-auth.js';
-import { mailEnabled } from './mailer.js';
+import { mailEnabled, sendMail, siteUrl, jobMailHtml } from './mailer.js';
 import { syncMainGroup } from './maingroups.js';
 import { userCard, privateUser, mergeSettings, sanitizeSettings, isOnline, USERNAME_RE, searchRegex, MIN_AGE, PARENT_AGE, parseBirthDate } from './model.js';
 
@@ -20,6 +20,22 @@ export async function notify(db, recipientId, type, actor, data = {}) {
   if (allowed === false) return;
   await db.collection('notifications').insertOne({
     _id: newId(), userId: recipientId, type, actorId: actor ? actor._id : null, data, read: false, createdAt: now()
+  });
+  if (type === 'job' && s.jobsEmail !== false) mailJobNotice(db, recipientId, data).catch(() => {});
+}
+
+// Jobboerse: dieselbe Meldung zusaetzlich per E-Mail (nur wenn Versand eingerichtet, Adresse bestaetigt, Schalter an)
+async function mailJobNotice(db, userId, data) {
+  if (!mailEnabled() || !data || !data.text) return;
+  const u = await db.collection('users').findOne({ _id: userId }, { projection: { email: 1, name: 1, emailVerified: 1, settings: 1, suspended: 1 } });
+  if (!u || !u.email || u.emailVerified === false || u.suspended) return;
+  const en = mergeSettings(u.settings).language === 'en';
+  const link = siteUrl() + '/' + (data.link || '#/jobs');
+  await sendMail({
+    to: u.email,
+    subject: (en ? 'Job board – ' : 'Jobbörse – ') + String(en ? data.textEn || data.text : data.text).slice(0, 90),
+    html: jobMailHtml(u.name, en ? data.textEn || data.text : data.text, link, en),
+    text: String(en ? data.textEn || data.text : data.text) + '\n' + link
   });
 }
 
