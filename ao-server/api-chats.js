@@ -5,6 +5,7 @@
 //    Anheften, Umfragen, Lesebestaetigungen, Stummschalten,
 //    Archivieren, Als ungelesen markieren, Admins, Entfernen
 // ─────────────────────────────────────────────────────────────
+import { activeMeeting, meetingOut } from './api-meetings.js';
 import { now, newId, fail, str, bool, intParam, rateLimit, oneOf } from './core.js';
 import { userCard, isOnline, mergeSettings, searchRegex } from './model.js';
 import { loadUsersMap, isFollowing } from './api-users.js';
@@ -163,7 +164,7 @@ export async function enforceGenderSeparation(db) {
 }
 
 // ── Hilfsfunktionen ──
-async function getChat(db, id) {
+export async function getChat(db, id) {
   const chat = await db.collection('chats').findOne({ _id: id });
   if (!chat) fail(404, 'Dieser Chat existiert nicht.');
   return chat;
@@ -171,7 +172,7 @@ async function getChat(db, id) {
 
 // Absolute Sperre: Wer nicht zum Geschlecht der Gruppe passt, gilt dort nie als Mitglied (auch bei Altlasten).
 const genderMatches = (gender, chat) => { const r = restrictionOf(chat); return r === 'all' || gender === r; };
-async function getMembership(db, chatId, userId, required = true) {
+export async function getMembership(db, chatId, userId, required = true) {
   let m = await db.collection('memberships').findOne({ chatId, userId });
   if (m) {
     const chat = await db.collection('chats').findOne({ _id: chatId }, { projection: { type: 1, womenOnly: 1, genderRestriction: 1 } });
@@ -618,6 +619,7 @@ export function registerChatRoutes(r) {
         myMutedUntil: me.mutedUntil || null,
         inviteCode: isAdmin(me) || chat.isPublic || (chat.membersCanInvite !== false && chat.joinMode !== 'approval') ? chat.inviteCode : null,
         pinnedMessage: pinned,
+        meeting: chat.type === 'group' ? await meetingOut(db, await activeMeeting(db, chat._id), user._id) : null,
         canEdit: chat.type === 'group' && !chat.system && isAdmin(me),
         canModerate: chat.type === 'group' && isAdmin(me),
         readState
