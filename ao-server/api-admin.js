@@ -349,7 +349,7 @@ export function registerAdminRoutes(r) {
     const me = staff(ctx); const { db, params, body } = ctx;
     const chat = await db.collection('chats').findOne({ _id: params.id, type: 'group' });
     if (!chat) fail(404, 'Gruppe nicht gefunden.');
-    const u = await db.collection('users').findOne({ _id: String(body.userId || '') }, { projection: { _id: 1, gender: 1 } });
+    const u = await db.collection('users').findOne({ _id: String(body.userId || '') }, { projection: { _id: 1, gender: 1, username: 1, usernameLower: 1 } });
     if (!u) fail(404, 'Nutzer nicht gefunden.');
     { const rr = restrictionOf(chat); if (rr !== 'all' && u.gender !== rr && !isOwner(u)) fail(400, 'Geschlechtertrennung: Dieser Nutzer darf dieser Gruppe nicht angehoeren.'); }
     if (!(await db.collection('memberships').findOne({ chatId: chat._id, userId: u._id }))) {
