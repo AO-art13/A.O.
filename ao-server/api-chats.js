@@ -9,7 +9,7 @@ import { isOwner } from './api-admin.js';
 import { activeMeeting, meetingOut } from './api-meetings.js';
 import { now, newId, fail, str, bool, intParam, rateLimit, oneOf } from './core.js';
 import { userCard, isOnline, mergeSettings, searchRegex } from './model.js';
-import { loadUsersMap, isFollowing } from './api-users.js';
+import { loadUsersMap, isFollowing, notify } from './api-users.js';
 import { isMainId } from './maingroups.js';
 
 const MAX_EXTRA_GROUPS = 5;          // neben der Hauptgruppe
@@ -446,6 +446,30 @@ export function registerChatRoutes(r) {
     return { chatId: chat._id };
   }, { auth: true });
 
+  // Eine Person direkt in die Gruppe einladen (jedes Mitglied darf das): sie bekommt eine Benachrichtigung mit Beitrittslink
+  r.post('/api/chats/:id/invite', async (ctx) => {
+    const { db, user, params, body } = ctx;
+    rateLimit('grpinvite:' + user._id, 60, 3600000);
+    const chat = await getChat(db, params.id);
+    if (chat.type !== 'group') fail(400, 'Nur in Gruppen kann man einladen.');
+    await getMembership(db, chat._id, user._id);
+    const target = await db.collection('users').findOne({ _id: String(body.userId || '') });
+    const cannot = () => fail(403, 'Diese Person kann nicht in diese Gruppe eingeladen werden.');
+    if (!target || target._id === user._id || (target.blockedIds || []).includes(user._id) || (chat.bannedIds || []).includes(target._id)) cannot();
+    if (!canEnter(target, chat)) cannot();
+    if (await getMembership(db, chat._id, target._id, false)) fail(409, 'Diese Person ist schon in der Gruppe.');
+    const key = `${chat._id}:${target._id}`;
+    const ex = await db.collection('groupinvites').findOne({ key });
+    if (ex && Date.now() - Date.parse(ex.at) < 86400000) fail(409, 'Diese Person wurde schon eingeladen.');
+    if (ex) await db.collection('groupinvites').updateOne({ _id: ex._id }, { $set: { at: now(), by: user._id } });
+    else await db.collection('groupinvites').insertOne({ _id: newId(), key, chatId: chat._id, userId: target._id, by: user._id, at: now() });
+    await notify(db, target._id, 'group-invite', user, {
+      link: `#/chat/join/${chat._id}/${chat.inviteCode}`, chatId: chat._id,
+      text: `${user.name} hat dich in die Gruppe „${chat.name}“ eingeladen.`, textEn: `${user.name} invited you to the group “${chat.name}”.`
+    });
+    return { ok: true };
+  }, { auth: true });
+
   // Einer Gruppe beitreten (oeffentlich oder per Einladungscode); bei „Beitritt mit Genehmigung“ wird eine Anfrage gestellt
   r.post('/api/chats/:id/join', async (ctx) => {
     const { db, user, params, body } = ctx;
@@ -460,7 +484,7 @@ export function registerChatRoutes(r) {
     const cfg = groupConfig(chat);
     if (cfg.maxMembers > 0 && (await memberCount(db, chat._id)) >= cfg.maxMembers) fail(409, 'Diese Gruppe ist voll.', { code: 'GROUP_FULL' });
     if (!isMainId(chat._id)) await assertGroupLimit(db, user._id);
-    if (cfg.joinMode === 'approval' && !viaInvite) {
+    if (cfg.joinMode === 'approval') {   // auch mit Einladung: Gruppen mit Genehmigung pruefen jede Anfrage
       const ex = await db.collection('joinRequests').findOne({ chatId: chat._id, userId: user._id, status: 'pending' });
       if (!ex) {
         if (cfg.joinQuestion && !String(body.message || '').trim()) fail(400, 'Bitte beantworte die Frage des Gruppen-Teams.', { code: 'ANSWER_REQUIRED' });
@@ -621,7 +645,7 @@ export function registerChatRoutes(r) {
         isPublic: !!chat.isPublic,
         pendingRequests: chat.type === 'group' && isAdmin(me) ? await db.collection('joinRequests').countDocuments({ chatId: chat._id, status: 'pending' }) : 0,
         myMutedUntil: me.mutedUntil || null,
-        inviteCode: isAdmin(me) || chat.isPublic || (chat.membersCanInvite !== false && chat.joinMode !== 'approval') ? chat.inviteCode : null,
+        inviteCode: chat.type === 'group' ? chat.inviteCode : null,   // jedes Mitglied darf einladen
         pinnedMessage: pinned,
         meeting: chat.type === 'group' ? await meetingOut(db, await activeMeeting(db, chat._id), user._id) : null,
         canEdit: chat.type === 'group' && !chat.system && isAdmin(me),
