@@ -413,12 +413,10 @@ export function registerChatRoutes(r) {
     const description = str(body.description || '', { max: 300, field: 'Beschreibung' });
     const icon = str(body.icon || '💬', { max: 8, field: 'Symbol' }) || '💬';
     await assertGroupLimit(db, user._id);
-    // Das Geschlecht der Gruppe ergibt sich aus dem Ersteller (strikte Trennung)
-    // Nur der Betreiber darf waehlen, fuer wen die Gruppe ist (Maenner oder Frauen)
-    const ownerPick = isOwner(user) && ['male', 'female'].includes(body.genderRestriction) ? body.genderRestriction : null;
-    const womenOnly = ownerPick ? ownerPick === 'female' : user.gender === 'female';
-    if (!ownerPick && womenOnly && !user.womenVerified) fail(403, 'Frauen-Gruppen koennen nur verifizierte Frauen erstellen.');
-    if (!ownerPick && !womenOnly && user.gender !== 'male') fail(403, 'Bitte waehle zuerst dein Geschlecht.', { code: 'GENDER_RESTRICTED' });
+    // Das Geschlecht der Gruppe ergibt sich immer aus dem Ersteller (strikte Trennung, auch fuer den Betreiber)
+    const womenOnly = user.gender === 'female';
+    if (womenOnly && !user.womenVerified) fail(403, 'Frauen-Gruppen koennen nur verifizierte Frauen erstellen.');
+    if (!womenOnly && user.gender !== 'male') fail(403, 'Bitte waehle zuerst dein Geschlecht.', { code: 'GENDER_RESTRICTED' });
     const cfgSet = readGroupConfig(body, ctx.storage);
     if (cfgSet.maxMembers === undefined) cfgSet.maxMembers = GROUP_MAX_MEMBERS;
     const chat = {
