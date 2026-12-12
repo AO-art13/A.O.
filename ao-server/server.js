@@ -23,7 +23,7 @@ import { migrateMainGroups } from './maingroups.js';
 import { registerAdminRoutes } from './api-admin.js';
 import { registerShopRoutes } from './api-shop.js';
 import { registerJobRoutes } from './api-jobs.js';
-import { registerErrorRoutes, setErrorDb, recordServerError } from './api-errors.js';
+import { registerErrorRoutes, setErrorDb, recordServerError, traceRequest } from './api-errors.js';
 import { registerReportRoutes } from './api-reports.js';
 import { registerVerifyRoutes } from './api-verify.js';
 import { registerSocialRoutes } from './api-social.js';
@@ -165,6 +165,8 @@ async function main() {
   }
 
   const server = http.createServer(async (req, res) => {
+    const t0 = Date.now(); let traceName = '';
+    res.on('finish', () => { if (traceName) traceRequest({ method: req.method, name: traceName, status: res.statusCode, start: t0, end: Date.now() }); });
     try {
       if (req.method === 'OPTIONS') { sendCorsPreflight(res); return; }
       const url = new URL(req.url, 'http://localhost');
@@ -180,6 +182,7 @@ async function main() {
       }
 
       const found = router.match(req.method, pathname);
+      if (found && found.route) traceName = found.route.pattern;
       if (!found) { sendJson(res, 404, { message: 'Nicht gefunden.' }); return; }
       if (found.methodNotAllowed) { sendJson(res, 405, { message: 'Methode nicht erlaubt.' }); return; }
 

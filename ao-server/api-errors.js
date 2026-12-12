@@ -40,6 +40,27 @@ export async function recordError(db, { source, message, stack = '', url = '', u
     }
   } catch { /* Fehlerprotokoll darf nie selbst Fehler erzeugen */ }
 }
+// ── Tracing: Dauer jeder (stichprobenartigen) API-Anfrage als Sentry-Transaktion ──
+// Aus ohne SENTRY_DSN. Anteil per SENTRY_TRACES_RATE (Standard 0.2 = jede 5. Anfrage). Laufende Abfragen (Poll) und Medien zaehlen nicht mit.
+const hex = (n) => crypto.randomBytes(n).toString('hex');
+export function traceRequest({ method, name, status, start, end, ip }) {
+  const dsn = process.env.SENTRY_DSN;
+  if (!dsn || /\/(poll|health)\/?$/.test(name) || name.startsWith('/api/media/')) return;
+  const rate = Number.isFinite(parseFloat(process.env.SENTRY_TRACES_RATE)) ? parseFloat(process.env.SENTRY_TRACES_RATE) : 0.2;
+  if (Math.random() >= rate) return;
+  try {
+    const u = new URL(dsn); const pid = u.pathname.replace(/\//g, '');
+    const event = {
+      type: 'transaction', event_id: hex(16), platform: 'node', environment: process.env.SENTRY_ENV || 'production',
+      transaction: method + ' ' + name, transaction_info: { source: 'route' },
+      start_timestamp: start / 1000, timestamp: end / 1000,
+      contexts: { trace: { trace_id: hex(16), span_id: hex(8), op: 'http.server', status: status >= 500 ? 'internal_error' : status === 404 ? 'not_found' : status === 429 ? 'resource_exhausted' : status >= 400 ? 'invalid_argument' : 'ok' } },
+      tags: { status_code: String(status), method }, spans: []
+    };
+    const body = JSON.stringify({ event_id: event.event_id, sent_at: new Date().toISOString() }) + '\n' + JSON.stringify({ type: 'transaction' }) + '\n' + JSON.stringify(event);
+    fetch(`${u.protocol}//${u.host}/api/${pid}/envelope/?sentry_version=7&sentry_key=${u.username}`, { method: 'POST', headers: { 'Content-Type': 'application/x-sentry-envelope' }, body }).catch(() => {});
+  } catch { /* egal */ }
+}
 export const setErrorDb = (db) => { dbRef = db; };
 export const recordServerError = (err, where = '') => { if (dbRef) recordError(dbRef, { source: 'server', message: (err && err.message) || String(err), stack: (err && err.stack) || '', url: where }); };
 
