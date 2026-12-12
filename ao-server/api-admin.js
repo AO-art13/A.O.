@@ -351,7 +351,7 @@ export function registerAdminRoutes(r) {
     if (!chat) fail(404, 'Gruppe nicht gefunden.');
     const u = await db.collection('users').findOne({ _id: String(body.userId || '') }, { projection: { _id: 1, gender: 1 } });
     if (!u) fail(404, 'Nutzer nicht gefunden.');
-    { const rr = restrictionOf(chat); if (rr !== 'all' && u.gender !== rr) fail(400, 'Geschlechtertrennung: Dieser Nutzer darf dieser Gruppe nicht angehoeren.'); }
+    { const rr = restrictionOf(chat); if (rr !== 'all' && u.gender !== rr && !isOwner(u)) fail(400, 'Geschlechtertrennung: Dieser Nutzer darf dieser Gruppe nicht angehoeren.'); }
     if (!(await db.collection('memberships').findOne({ chatId: chat._id, userId: u._id }))) {
       await db.collection('memberships').insertOne({ _id: newId(), chatId: chat._id, userId: u._id, role: 'member', joinedAt: now(), lastReadAt: now(), muted: false, archived: false, pinned: false, markedUnread: false, clearedAt: null, hidden: false });
     }

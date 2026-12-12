@@ -5,6 +5,7 @@
 //    Anheften, Umfragen, Lesebestaetigungen, Stummschalten,
 //    Archivieren, Als ungelesen markieren, Admins, Entfernen
 // ─────────────────────────────────────────────────────────────
+import { isOwner } from './api-admin.js';
 import { activeMeeting, meetingOut } from './api-meetings.js';
 import { now, newId, fail, str, bool, intParam, rateLimit, oneOf } from './core.js';
 import { userCard, isOnline, mergeSettings, searchRegex } from './model.js';
@@ -148,8 +149,8 @@ export async function enforceGenderSeparation(db) {
     const want = r === 'female' ? 'female' : 'male';
     const mems = await db.collection('memberships').find({ chatId: c._id }).toArray();
     if (!mems.length) continue;
-    const users = await db.collection('users').find({ _id: { $in: mems.map((m) => m.userId) } }, { projection: { gender: 1 } }).toArray();
-    const g = new Map(users.map((u) => [u._id, u.gender]));
+    const users = await db.collection('users').find({ _id: { $in: mems.map((m) => m.userId) } }, { projection: { gender: 1, username: 1, usernameLower: 1 } }).toArray();
+    const g = new Map(users.map((u) => [u._id, isOwner(u) ? want : u.gender]));
     for (const m of mems) {
       const ug = g.get(m.userId);
       if (ug !== want) {
@@ -171,14 +172,15 @@ export async function getChat(db, id) {
 }
 
 // Absolute Sperre: Wer nicht zum Geschlecht der Gruppe passt, gilt dort nie als Mitglied (auch bei Altlasten).
-const genderMatches = (gender, chat) => { const r = restrictionOf(chat); return r === 'all' || gender === r; };
+// Ausnahme: Nur der Betreiber darf in Maenner- UND Frauen-Gruppen sein und beide Arten eroeffnen.
+const genderMatches = (u, chat) => { const r = restrictionOf(chat); return r === 'all' || !!u && (isOwner(u) || u.gender === r); };
 export async function getMembership(db, chatId, userId, required = true) {
   let m = await db.collection('memberships').findOne({ chatId, userId });
   if (m) {
     const chat = await db.collection('chats').findOne({ _id: chatId }, { projection: { type: 1, womenOnly: 1, genderRestriction: 1 } });
     if (chat && chat.type === 'group' && restrictionOf(chat) !== 'all') {
-      const u = await db.collection('users').findOne({ _id: userId }, { projection: { gender: 1 } });
-      if (!u || !genderMatches(u.gender, chat)) { await db.collection('memberships').deleteOne({ _id: m._id }); m = null; }
+      const u = await db.collection('users').findOne({ _id: userId }, { projection: { gender: 1, username: 1, usernameLower: 1 } });
+      if (!u || !genderMatches(u, chat)) { await db.collection('memberships').deleteOne({ _id: m._id }); m = null; }
     }
   }
   if (!m && required) fail(403, 'Du bist kein Mitglied dieses Chats.');
@@ -188,6 +190,7 @@ export async function getMembership(db, chatId, userId, required = true) {
 // Geschlechter-Beschraenkung einer Gruppe: 'all' | 'female' | 'male' (serverseitig erzwungen)
 export const restrictionOf = (chat) => (chat.womenOnly ? 'female' : chat.genderRestriction === 'male' ? 'male' : 'all');
 function canEnter(user, chat) {
+  if (isOwner(user)) return true;
   const r = restrictionOf(chat);
   if (r === 'female') return user.gender === 'female' && !!user.womenVerified;
   if (r === 'male') return user.gender === 'male';
@@ -311,7 +314,7 @@ export function registerChatRoutes(r) {
     const { db, user } = ctx;
     const memberships = await db.collection('memberships').find({ userId: user._id, hidden: { $ne: true } }).toArray();
     if (!memberships.length) return { chats: [] };
-    const chats = (await db.collection('chats').find({ _id: { $in: memberships.map((m) => m.chatId) } }).toArray()).filter((c) => c.type !== 'group' || genderMatches(user.gender, c));
+    const chats = (await db.collection('chats').find({ _id: { $in: memberships.map((m) => m.chatId) } }).toArray()).filter((c) => c.type !== 'group' || genderMatches(user, c));
     const otherIds = chats.filter((c) => c.type === 'dm').flatMap((c) => c.memberIds);
     const usersMap = await loadUsersMap(db, otherIds);
     const byId = new Map(memberships.map((m) => [m.chatId, m]));
@@ -339,7 +342,8 @@ export function registerChatRoutes(r) {
     const { db, user, query } = ctx;
     const q = { type: 'group', isPublic: true };
     // Strikte Trennung: Maenner sehen nur Maenner-Gruppen, verifizierte Frauen nur Frauen-Gruppen
-    if (user.gender === 'male') q.genderRestriction = 'male';
+    if (isOwner(user)) { /* Betreiber sieht beide Bereiche */ }
+    else if (user.gender === 'male') q.genderRestriction = 'male';
     else if (user.gender === 'female' && user.womenVerified) q.genderRestriction = 'female';
     else return { groups: [], categories: {}, total: 0, side: user.gender === 'female' ? 'female-unverified' : 'none' };
     const s = String(query.q || '').trim().slice(0, 60);
@@ -410,9 +414,11 @@ export function registerChatRoutes(r) {
     const icon = str(body.icon || '💬', { max: 8, field: 'Symbol' }) || '💬';
     await assertGroupLimit(db, user._id);
     // Das Geschlecht der Gruppe ergibt sich aus dem Ersteller (strikte Trennung)
-    const womenOnly = user.gender === 'female';
-    if (womenOnly && !user.womenVerified) fail(403, 'Frauen-Gruppen koennen nur verifizierte Frauen erstellen.');
-    if (!womenOnly && user.gender !== 'male') fail(403, 'Bitte waehle zuerst dein Geschlecht.', { code: 'GENDER_RESTRICTED' });
+    // Nur der Betreiber darf waehlen, fuer wen die Gruppe ist (Maenner oder Frauen)
+    const ownerPick = isOwner(user) && ['male', 'female'].includes(body.genderRestriction) ? body.genderRestriction : null;
+    const womenOnly = ownerPick ? ownerPick === 'female' : user.gender === 'female';
+    if (!ownerPick && womenOnly && !user.womenVerified) fail(403, 'Frauen-Gruppen koennen nur verifizierte Frauen erstellen.');
+    if (!ownerPick && !womenOnly && user.gender !== 'male') fail(403, 'Bitte waehle zuerst dein Geschlecht.', { code: 'GENDER_RESTRICTED' });
     const cfgSet = readGroupConfig(body, ctx.storage);
     if (cfgSet.maxMembers === undefined) cfgSet.maxMembers = GROUP_MAX_MEMBERS;
     const chat = {
@@ -596,7 +602,7 @@ export function registerChatRoutes(r) {
     const usersMap = await loadUsersMap(db, members.map((m) => m.userId));
     const summary = await chatSummary(db, chat, me, user, usersMap);
     const roleOrder = { owner: 0, admin: 1, member: 2 };
-    const memberList = members.filter((m) => usersMap.has(m.userId) && genderMatches(usersMap.get(m.userId).gender, chat)).map((m) => {
+    const memberList = members.filter((m) => usersMap.has(m.userId) && genderMatches(usersMap.get(m.userId), chat)).map((m) => {
       const u = usersMap.get(m.userId);
       return { ...userCard(u), role: m.role, silenced: !!(m.mutedUntil && m.mutedUntil > now()), online: isOnline(u), lastSeenAt: mergeSettings(u.settings).privacy.showOnline ? u.lastSeenAt : null, isMe: u._id === user._id };
     }).sort((a, b) => (b.isMe - a.isMe) || (roleOrder[a.role] - roleOrder[b.role]) || (b.online - a.online) || a.name.localeCompare(b.name));
