@@ -36,7 +36,7 @@ const productOut = (p, withStock = true) => ({
   stock: withStock ? p.stock : undefined, inStock: p.stock > 0, active: p.active !== false,
   material: p.material || '', manufacturer: p.manufacturer || '',
   images: (p.images || []).map((i) => i.url), video: p.video ? p.video.url : null,
-  meta: withStock ? { images: p.images || [], video: p.video || null } : undefined, sold: p.sold || 0, createdAt: p.createdAt
+  meta: withStock ? { images: p.images || [], video: p.video || null } : undefined, sold: p.sold || 0, orders: p.orders ?? p.sold ?? 0, ratingAvg: p.ratingAvg || 0, ratingCount: p.ratingCount || 0, createdAt: p.createdAt
 });
 
 function ownerOnly(ctx) { if (!isOwner(ctx.user)) fail(403, 'Nur der Shop-Betreiber darf das.'); }
@@ -132,6 +132,57 @@ export function registerShopRoutes(r) {
     if (!p || (p.active === false && !isOwner(ctx.user))) fail(404, 'Produkt nicht gefunden.');
     return { product: productOut(p, isOwner(ctx.user)) };
   });
+
+  // ── Bewertungen: nur wer das Produkt bezahlt/erhalten hat, einmal pro Person (kann angepasst werden) ──
+  const REVIEWABLE = ['paid', 'shipped'];
+  const hasBought = async (db, userId, productId) => {
+    const orders = await db.collection('orders').find({ userId }).limit(200).toArray();
+    return orders.some((o) => REVIEWABLE.includes(o.status) && (o.items || []).some((i) => i.productId === productId));
+  };
+  const refreshRating = async (db, productId) => {
+    const all = await db.collection('productreviews').find({ productId }).toArray();
+    const count = all.length;
+    const avg = count ? Math.round((all.reduce((s, x) => s + x.rating, 0) / count) * 10) / 10 : 0;
+    await db.collection('products').updateOne({ _id: productId }, { $set: { ratingAvg: avg, ratingCount: count } });
+    return { avg, count };
+  };
+
+  r.get('/api/shop/products/:id/reviews', async (ctx) => {
+    const { db, params, user } = ctx;
+    const p = await db.collection('products').findOne({ _id: params.id });
+    if (!p || (p.active === false && !isOwner(user))) fail(404, 'Produkt nicht gefunden.');
+    const list = (await db.collection('productreviews').find({ productId: p._id }).sort({ createdAt: -1 }).limit(100).toArray());
+    const users = list.length ? await db.collection('users').find({ _id: { $in: [...new Set(list.map((x) => x.userId))] } }).toArray() : [];
+    const byId = new Map(users.map((u) => [u._id, u]));
+    const out = list.map((x) => { const u = byId.get(x.userId); return { id: x._id, rating: x.rating, text: x.text, createdAt: x.createdAt, mine: !!user && x.userId === user._id, author: u ? { name: u.name, username: u.username, avatarUrl: u.avatarUrl || '' } : { name: 'Gelöscht', username: '', avatarUrl: '' } }; });
+    const dist = [0, 0, 0, 0, 0, 0]; list.forEach((x) => { dist[x.rating]++; });
+    return { reviews: out, avg: p.ratingAvg || 0, count: list.length, distribution: dist.slice(1), sold: p.sold || 0, orders: p.orders ?? p.sold ?? 0, canReview: user ? await hasBought(db, user._id, p._id) : false };
+  });
+
+  r.post('/api/shop/products/:id/reviews', async (ctx) => {
+    const { db, params, user, body } = ctx;
+    rateLimit('shoprev:' + user._id, 20, 3600000);
+    const p = await db.collection('products').findOne({ _id: params.id });
+    if (!p) fail(404, 'Produkt nicht gefunden.');
+    if (!(await hasBought(db, user._id, p._id))) fail(403, 'Du kannst nur Produkte bewerten, die du bestellt und bezahlt hast.');
+    const rating = Number(body.rating);
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) fail(400, 'Bitte 1 bis 5 Sterne vergeben.');
+    const text = str(body.text || '', { max: 1500, field: 'Bewertung' });
+    const col = db.collection('productreviews');
+    const ex = await col.findOne({ productId: p._id, userId: user._id });
+    if (ex) await col.updateOne({ _id: ex._id }, { $set: { rating, text, updatedAt: now() } });
+    else await col.insertOne({ _id: newId(), productId: p._id, userId: user._id, rating, text, createdAt: now() });
+    return { ok: true, ...(await refreshRating(db, p._id)) };
+  }, { auth: true });
+
+  r.delete('/api/shop/products/:id/reviews/:rid', async (ctx) => {
+    const { db, params, user } = ctx;
+    const rv = await db.collection('productreviews').findOne({ _id: params.rid, productId: params.id });
+    if (!rv) fail(404, 'Bewertung nicht gefunden.');
+    if (rv.userId !== user._id && !isOwner(user)) fail(403, 'Keine Berechtigung.');
+    await db.collection('productreviews').deleteOne({ _id: rv._id });
+    return { ok: true, ...(await refreshRating(db, params.id)) };
+  }, { auth: true });
 
   const readProduct = (ctx, current) => {
     const b = ctx.body, s = ctx.storage, out = {};
@@ -309,7 +360,7 @@ export function registerShopRoutes(r) {
     const okAmount = cap.amount && cap.amount.currency_code === 'EUR' && cap.amount.value === eur(o.totalCents);
     if (data.status !== 'COMPLETED' || cap.status !== 'COMPLETED' || !okAmount || unit.custom_id !== o._id) fail(402, 'Die Zahlung konnte nicht bestaetigt werden.');
     const res = await db.collection('orders').updateOne({ _id: o._id, status: 'awaiting_payment' }, { $set: { status: 'paid', paidAt: now(), paypalCaptureId: cap.id, updatedAt: now() } });
-    if (res.modifiedCount) for (const it of o.items) await db.collection('products').updateOne({ _id: it.productId }, { $inc: { sold: it.qty } });
+    if (res.modifiedCount) for (const it of o.items) await db.collection('products').updateOne({ _id: it.productId }, { $inc: { sold: it.qty, orders: 1 } });
     return { order: orderOut(await db.collection('orders').findOne({ _id: o._id }), c) };
   }, { auth: true });
 
@@ -371,7 +422,7 @@ export function registerShopRoutes(r) {
       if (status === 'cancelled') set.cancelReason = 'Vom Shop storniert';
     }
     await db.collection('orders').updateOne({ _id: o._id }, { $set: set });
-    if (set.status === 'paid') for (const it of o.items) await db.collection('products').updateOne({ _id: it.productId }, { $inc: { sold: it.qty } });
+    if (set.status === 'paid') for (const it of o.items) await db.collection('products').updateOne({ _id: it.productId }, { $inc: { sold: it.qty, orders: 1 } });
     if (set.status === 'cancelled' || set.status === 'refunded') await releaseStock(db, o);
     return { order: orderOut(await db.collection('orders').findOne({ _id: o._id }), null) };
   }, { auth: true });

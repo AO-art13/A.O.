@@ -411,6 +411,7 @@ export function registerUserRoutes(r) {
       db.collection('mail_tokens').deleteMany({ userId: user._id }),
       db.collection('carts').deleteMany({ _id: user._id }),
       db.collection('wishlists').deleteMany({ _id: user._id }),
+      db.collection('productreviews').deleteMany({ userId: user._id }),
       db.collection('verifications').deleteMany({ _id: user._id }),
       purgeJobData(db, user._id)
     ]);
