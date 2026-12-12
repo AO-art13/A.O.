@@ -163,6 +163,34 @@ export function registerSocialRoutes(r) {
     return null;
   };
 
+  // Klingeln auf dem Handy: ein Push loest nur EINEN Ton/Vibration aus. Damit es wie ein Anruf klingelt,
+  // wird der Push waehrend des Klingelns alle paar Sekunden wiederholt (gleiches Tag + renotify).
+  // Beendet/angenommen/abgelehnt -> "call-end" schliesst die Benachrichtigung; unbeantwortet -> "Verpasster Anruf".
+  const RING_PUSH_EVERY_MS = 4500;
+  const ringCallee = (db, call, caller, callee, url) => {
+    const base = { callId: call._id, video: !!call.video, name: caller.name, url, ttl: 30 };
+    pushToUser(db, callee._id, { type: 'call', ...base, at: Date.now() }, { ttl: 30 });
+    let n = 0;
+    const tick = async () => {
+      try {
+        const cur = await db.collection('calls').findOne({ _id: call._id });
+        if (!cur || cur.state !== 'ringing') return;
+        if (Date.now() - new Date(call.createdAt).getTime() >= CALL_RING_MS) {
+          await db.collection('calls').updateOne({ _id: call._id, state: 'ringing' }, { $set: { state: 'ended', endReason: 'missed', endedAt: now() } });
+          await logCall(db, call, 'missed');
+          await pushToUser(db, callee._id, { type: 'call-end', callId: call._id }, { ttl: 30 });
+          await pushToUser(db, callee._id, { type: 'missed', name: caller.name, video: !!call.video, url, at: Date.now() }, { ttl: 3600, urgency: 'normal' });
+          return;
+        }
+        n++;
+        pushToUser(db, callee._id, { type: 'call', ...base, at: Date.now(), again: n }, { ttl: 20 });
+      } catch { /* naechster Versuch */ }
+      setTimeout(tick, RING_PUSH_EVERY_MS).unref();
+    };
+    setTimeout(tick, RING_PUSH_EVERY_MS).unref();
+  };
+  const stopRinging = (db, call) => pushToUser(db, call.calleeId, { type: 'call-end', callId: call._id }, { ttl: 30 });
+
   // ICE-Server fuer Anrufe: STUN + TURN (Relay, damit Anrufe auch hinter strengen Routern/Mobilfunk klappen).
   // Eigener TURN-Server: TURN_URLS="turn:host:3478,turns:host:5349", dazu entweder TURN_USERNAME + TURN_CREDENTIAL
   // oder TURN_SECRET (coturn "use-auth-secret", zeitlich begrenzte Zugangsdaten). Ohne Angabe: oeffentlicher Open-Relay-Dienst als Notloesung.
@@ -198,7 +226,7 @@ export function registerSocialRoutes(r) {
     const call = { _id: newId(), callerId: user._id, calleeId: to._id, state: 'ringing', video, signals: [], createdAt: now() };
     await db.collection('calls').insertOne(call);
     const chat = await dmChatFor(db, user, to);
-    pushToUser(db, to._id, { type: 'call', callId: call._id, video, name: user.name, url: '/#/chat/' + chat._id, at: Date.now() }, { ttl: 30 });
+    ringCallee(db, call, user, to, '/#/chat/' + chat._id);
     return { id: call._id };
   }, { auth: true });
 
@@ -221,6 +249,7 @@ export function registerSocialRoutes(r) {
     const c = await ctx.db.collection('calls').findOne({ _id: ctx.params.id });
     if (!c || c.calleeId !== ctx.user._id || c.state !== 'ringing') fail(404, 'Anruf nicht mehr verfuegbar.');
     await ctx.db.collection('calls').updateOne({ _id: c._id }, { $set: { state: 'active', answeredAt: now() } });
+    stopRinging(ctx.db, c);
     return { ok: true };
   }, { auth: true });
 
@@ -244,6 +273,7 @@ export function registerSocialRoutes(r) {
       const reason = c.state === 'ringing' ? (c.callerId === ctx.user._id ? 'cancelled' : 'declined') : 'hangup';
       await ctx.db.collection('calls').updateOne({ _id: c._id }, { $set: { state: 'ended', endReason: reason, endedAt: now() } });
       await logCall(ctx.db, c, reason);
+      if (c.state === 'ringing') stopRinging(ctx.db, c);
     }
     return { ok: true };
   }, { auth: true });
