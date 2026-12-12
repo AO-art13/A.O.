@@ -402,6 +402,7 @@ export function registerUserRoutes(r) {
       db.collection('views').deleteMany({ $or: [{ userId: user._id }, { videoId: { $in: videoIds } }] }),
       db.collection('adviews').deleteMany({ videoId: { $in: videoIds } }),
       db.collection('follows').deleteMany({ $or: [{ followerId: user._id }, { followingId: user._id }] }),
+      db.collection('friendships').deleteMany({ $or: [{ a: user._id }, { b: user._id }] }),
       db.collection('blocks').deleteMany({ $or: [{ blockerId: user._id }, { blockedId: user._id }] }),
       db.collection('memberships').deleteMany({ userId: user._id }),
       db.collection('messages').updateMany({ senderId: user._id }, { $set: { deletedForAll: true, text: '' } }),

@@ -24,6 +24,7 @@ import { registerAdminRoutes } from './api-admin.js';
 import { registerShopRoutes } from './api-shop.js';
 import { registerJobRoutes } from './api-jobs.js';
 import { registerMeetingRoutes } from './api-meetings.js';
+import { registerFriendRoutes } from './api-friends.js';
 import { registerErrorRoutes, setErrorDb, recordServerError, traceRequest } from './api-errors.js';
 import { registerReportRoutes } from './api-reports.js';
 import { registerVerifyRoutes } from './api-verify.js';
@@ -116,6 +117,7 @@ async function main() {
   registerShopRoutes(router);
   registerJobRoutes(router);
   registerMeetingRoutes(router);
+  registerFriendRoutes(router);
   registerErrorRoutes(router);
   setErrorDb(db);
   registerReportRoutes(router);

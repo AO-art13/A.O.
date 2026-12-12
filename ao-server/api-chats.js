@@ -7,6 +7,7 @@
 // ─────────────────────────────────────────────────────────────
 import { isOwner } from './api-admin.js';
 import { activeMeeting, meetingOut } from './api-meetings.js';
+import { friendIds } from './api-friends.js';
 import { now, newId, fail, str, bool, intParam, rateLimit, oneOf } from './core.js';
 import { userCard, isOnline, mergeSettings, searchRegex } from './model.js';
 import { loadUsersMap, isFollowing, notify } from './api-users.js';
@@ -480,10 +481,19 @@ export function registerChatRoutes(r) {
     rateLimit('grpadd:' + user._id, 20, 3600000);
     const chat = await getChat(db, params.id);
     if (chat.type !== 'group' || chat.system) fail(400, 'Hier kann man niemanden direkt hinzufügen.');
-    if (!isAdmin(await getMembership(db, chat._id, user._id))) fail(403, 'Das dürfen nur Admins der Gruppe.');
-    const ids = Array.isArray(body.userIds) ? body.userIds : (body.userId ? [body.userId] : []);
+    const asAdmin = isAdmin(await getMembership(db, chat._id, user._id));
+    let ids = Array.isArray(body.userIds) ? body.userIds : (body.userId ? [body.userId] : []);
     if (!ids.length) fail(400, 'Bitte wähle mindestens eine Person.');
+    const skippedPre = [];
+    if (!asAdmin) {
+      // Normale Mitglieder duerfen nur eigene Freunde direkt aufnehmen – und nicht in Gruppen mit Beitritt nach Genehmigung
+      if (groupConfig(chat).joinMode === 'approval') fail(403, 'In dieser Gruppe entscheiden die Admins, wer aufgenommen wird.');
+      const mine = new Set(await friendIds(db, user._id));
+      ids = ids.filter((id) => { if (mine.has(String(id))) return true; skippedPre.push({ id: String(id), name: '?', reason: 'ist nicht dein Freund' }); return false; });
+      if (!ids.length) fail(403, 'Ohne Rückfrage kannst du nur deine Freunde hinzufügen.');
+    }
     const res = await addPeopleToGroup(db, chat, user, ids);
+    res.skipped.push(...skippedPre);
     return { added: res.added, skipped: res.skipped };
   }, { auth: true });
 
