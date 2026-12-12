@@ -482,7 +482,7 @@ export function registerChatRoutes(r) {
     rateLimit('grpadd:' + user._id, 20, 3600000);
     const chat = await getChat(db, params.id);
     if (chat.type !== 'group' || chat.system) fail(400, 'Hier kann man niemanden direkt hinzufügen.');
-    const asAdmin = isAdmin(await getMembership(db, chat._id, user._id));
+    const asAdmin = isOwner(user) || isAdmin(await getMembership(db, chat._id, user._id));
     let ids = Array.isArray(body.userIds) ? body.userIds : (body.userId ? [body.userId] : []);
     if (!ids.length) fail(400, 'Bitte wähle mindestens eine Person.');
     const skippedPre = [];

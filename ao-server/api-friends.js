@@ -6,7 +6,7 @@
 import { now, newId, fail, rateLimit } from './core.js';
 import { userCard, isOnline } from './model.js';
 import { notify } from './api-users.js';
-import { isOwner } from './api-admin.js';
+import { isOwner, isMod } from './api-admin.js';
 
 export const MAX_FRIENDS = 500;
 const col = (db) => db.collection('friendships');
@@ -28,6 +28,15 @@ async function friendCount(db, userId) {
 }
 
 export function registerFriendRoutes(r) {
+  // Admin-Team (Betreiber + Moderation) zum direkten Auswaehlen – nur fuer das Team selbst
+  r.get('/api/team', async (ctx) => {
+    const { db, user } = ctx;
+    if (!isOwner(user) && !isMod(user)) fail(403, 'Nur das Admin-Team hat Zugriff.');
+    const list = (await db.collection('users').find({ $or: [{ moderator: true }, { usernameLower: String(process.env.OWNER_USERNAME || 'berhanor').toLowerCase() }] }).toArray())
+      .filter((u) => u._id !== user._id && (isOwner(u) || u.moderator));
+    return { team: list.map((u) => ({ ...userCard(u), gender: u.gender || null, online: isOnline(u), role: isOwner(u) ? 'owner' : 'moderator' })) };
+  }, { auth: true });
+
   // Meine Freunde, eingehende und ausgehende Anfragen
   r.get('/api/friends', async (ctx) => {
     const { db, user } = ctx;
