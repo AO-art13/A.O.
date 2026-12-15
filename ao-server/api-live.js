@@ -7,8 +7,7 @@
 //  Arbeitsspeicher. Zuschauende holen Segmente per HTTP und spielen sie ueber Media Source Extensions ab.
 //  Dadurch kann ein einzelner Sender beliebig viele Zuschauende erreichen (ohne dass der Sender mehrfach senden muss).
 //
-//  Regeln: Geschlechtertrennung wie ueberall – Maenner sehen nur Uebertragungen von Maennern, Frauen nur von Frauen;
-//  der Inhaber (Owner) sieht alles. Pro Person hoechstens eine Uebertragung gleichzeitig. Chat, Herzen und
+//  Regeln: Strahl ist (auf ausdruecklichen Wunsch) NICHT nach Geschlecht getrennt – alle angemeldeten Personen sehen alles. Pro Person hoechstens eine Uebertragung gleichzeitig. Chat, Herzen und
 //  Zuschauerzahl leben nur waehrend der Uebertragung (nichts wird dauerhaft gespeichert, es gibt keine Aufzeichnung).
 // ─────────────────────────────────────────────────────────────
 import { now, newId, fail, str, rateLimit, readBody, corsHeaders } from './core.js';
@@ -26,7 +25,7 @@ const MAX_CHAT = 200;
 /** @type {Map<string, any>} */
 const streams = new Map();           // id -> Zustand der laufenden Uebertragung
 
-const visibleTo = (u, s) => !!u && (isOwner(u) || u.gender === s.gender);
+const visibleTo = (u) => !!u;   // Strahl ist bewusst nicht nach Geschlecht getrennt: alle angemeldeten Personen sehen alle Uebertragungen
 const canEnd = (u, s) => !!u && (u._id === s.hostId || isOwner(u) || isMod(u));
 
 // ── Container-Schnitt ─────────────────────────────────────────
@@ -103,20 +102,19 @@ function binary(res, buf, type = 'application/octet-stream') {
 function get(ctx) {
   const s = streams.get(ctx.params.id);
   if (!s) fail(404, 'Diese Übertragung gibt es nicht (mehr).');
-  if (!visibleTo(ctx.user, s)) fail(403, 'Diese Übertragung ist für dich nicht sichtbar.');
+  if (!visibleTo(ctx.user)) fail(403, 'Diese Übertragung ist für dich nicht sichtbar.');
   return s;
 }
 
 export function registerLiveRoutes(r) {
   // Liste aller laufenden Uebertragungen (nur die fuer mich sichtbaren)
   r.get('/api/live', async ({ user }) => {
-    const list = [...streams.values()].filter((s) => !s.ended && visibleTo(user, s)).sort((a, b) => viewerCount(b) - viewerCount(a) || b.startedAt - a.startedAt);
+    const list = [...streams.values()].filter((s) => !s.ended && visibleTo(user)).sort((a, b) => viewerCount(b) - viewerCount(a) || b.startedAt - a.startedAt);
     return { streams: list.map((s) => card(s, user)) };
   }, { auth: true });
 
   // Uebertragung starten
   r.post('/api/live', async ({ db, user, body }) => {
-    if (!user.gender) fail(400, 'Bitte lege zuerst in den Einstellungen dein Geschlecht fest.');
     rateLimit('live-start:' + user._id, 6, 10 * 60 * 1000);
     for (const s of streams.values()) if (!s.ended && s.hostId === user._id) fail(409, 'Du sendest bereits live. Beende zuerst die andere Übertragung.', { id: s.id });
     const mime = str(body.mime, { max: 120, field: 'Format' });
@@ -136,8 +134,7 @@ export function registerLiveRoutes(r) {
       const subs = await db.collection('follows').find({ followingId: user._id }).toArray();
       const ids = new Set(subs.map((f) => f.followerId));
       for (const id of ids) {
-        const u = await db.collection('users').findOne({ _id: id }, { projection: { gender: 1 } });
-        if (u && (u.gender === s.gender || isOwner(u))) await notify(db, id, 'live', user, { liveId: s.id, text: `${s.hostName} sendet jetzt live: ${title}`, textEn: `${s.hostName} is live now: ${title}`, link: '#/strahl/' + s.id });
+        await notify(db, id, 'live', user, { liveId: s.id, text: `${s.hostName} sendet jetzt live: ${title}`, textEn: `${s.hostName} is live now: ${title}`, link: '#/strahl/' + s.id });
       }
     } catch { /* Benachrichtigung ist optional */ }
     return { stream: card(s, user), id: s.id };
