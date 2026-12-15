@@ -230,7 +230,7 @@ export function registerSocialRoutes(r) {
   // Eigener TURN-Server: TURN_URLS="turn:host:3478,turns:host:5349", dazu entweder TURN_USERNAME + TURN_CREDENTIAL
   // oder TURN_SECRET (coturn "use-auth-secret", zeitlich begrenzte Zugangsdaten). Ohne Angabe: oeffentlicher Open-Relay-Dienst als Notloesung.
   r.get('/api/calls/ice', async (ctx) => {
-    const servers = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
+    const servers = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
     const urls = String(process.env.TURN_URLS || '').split(',').map((x) => x.trim()).filter(Boolean);
     if (urls.length && process.env.TURN_SECRET) {
       const exp = Math.floor(Date.now() / 1000) + 6 * 3600;
