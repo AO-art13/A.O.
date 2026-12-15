@@ -260,8 +260,32 @@ export function registerAdminRoutes(r) {
     const list = await db.collection('videos').find(q ? { title: searchRegex(q) } : {}).sort({ createdAt: -1 }).limit(60).toArray();
     const authors = await db.collection('users').find({ _id: { $in: [...new Set(list.map((v) => v.authorId))] } }).toArray();
     const am = new Map(authors.map((a) => [a._id, a]));
-    return { videos: list.map((v) => ({ id: v._id, title: v.title, kind: v.kind, category: v.category, views: v.views || 0, visibility: v.visibility, createdAt: v.createdAt, author: userCard(am.get(v.authorId)) })) };
+    return { videos: list.map((v) => ({ id: v._id, title: v.title, description: v.description || '', kind: v.kind, category: v.category, views: v.views || 0, visibility: v.visibility, createdAt: v.createdAt, mediaUrl: v.mediaUrl, mediaType: v.mediaType, thumbnailUrl: v.thumbnailUrl || '', author: userCard(am.get(v.authorId)) })) };
   }, { auth: true });
+
+  // Stories: alle ansehen (auch abgelaufene und private), nur Moderations-Team
+  r.get('/api/admin/stories', async (ctx) => {
+    staff(ctx); const { db, query } = ctx;
+    const f = {};
+    if (query.author) f.authorId = String(query.author);
+    const list = await db.collection('stories').find(f).sort({ createdAt: -1 }).limit(120).toArray();
+    const authors = await db.collection('users').find({ _id: { $in: [...new Set(list.map((s) => s.authorId))] } }).toArray();
+    const am = new Map(authors.map((a) => [a._id, a]));
+    const t = new Date().toISOString();
+    await logAction(db, ctx.user, 'stories.view', null, { count: list.length });
+    return { stories: list.map((s) => ({ id: s._id, media: s.media, caption: s.caption || '', createdAt: s.createdAt, expiresAt: s.expiresAt, active: s.expiresAt > t, archived: s.archive !== false, views: (s.viewers || []).length, author: userCard(am.get(s.authorId)) })) };
+  }, { auth: true });
+
+  r.delete('/api/admin/stories/:id', async (ctx) => {
+    const me = staff(ctx); const { db, storage, params } = ctx;
+    const s = await db.collection('stories').findOne({ _id: params.id });
+    if (!s) fail(404, 'Story nicht gefunden.');
+    try { await storage.destroy(s.media.publicId, s.media.mediaType === 'video' ? 'video' : 'image'); } catch { /* egal */ }
+    await db.collection('stories').deleteOne({ _id: s._id });
+    await logAction(db, me, 'story.delete', s._id, { author: s.authorId });
+    return { ok: true };
+  }, { auth: true });
+
 
   r.patch('/api/admin/videos/:id', async (ctx) => {
     const me = staff(ctx); const { db, params, body } = ctx;
