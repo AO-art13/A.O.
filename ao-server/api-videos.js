@@ -6,6 +6,8 @@
 import { now, newId, fail, str, oneOf, bool, intParam, rateLimit, hashKey, readBody } from './core.js';
 import { CATEGORIES, userCard, searchRegex } from './model.js';
 import { notify, loadUsersMap, canViewProfile } from './api-users.js';
+import { isOwner as isOwnerUser, isMod as isModUser } from './api-admin.js';
+const isStaff = (u) => !!u && (isOwnerUser(u) || isModUser(u));
 
 const VIEW_DEDUP_MS = 20 * 1000;   // jede komplett angesehene Wiedergabe zaehlt; nur Doppelsendungen binnen 20 s werden ignoriert
 const AD_DEDUP_MS = 10 * 60 * 1000;      // Werbe-Aufruf pro Zuschauer & Video alle 10 Min.
@@ -69,8 +71,8 @@ async function withAuthors(db, list, viewer) {
   }
   return list
     .filter((v) => map.has(v.authorId))
-    .filter((v) => !viewer || !(map.get(v.authorId).blockedIds || []).includes(viewer._id))
-    .filter((v) => !viewer || !(viewer.blockedIds || []).includes(v.authorId))
+    .filter((v) => !viewer || isStaff(viewer) || !(map.get(v.authorId).blockedIds || []).includes(viewer._id))
+    .filter((v) => !viewer || isStaff(viewer) || !(viewer.blockedIds || []).includes(v.authorId))
     .map((v) => videoOut(v, map.get(v.authorId), viewer ? { myReaction: reactions.get(v._id) || 0 } : {}));
 }
 
@@ -79,7 +81,7 @@ async function loadVideo(ctx, { mustOwn = false } = {}) {
   if (!v) fail(404, 'Dieser Beitrag existiert nicht (mehr).');
   const isOwner = ctx.user && ctx.user._id === v.authorId;
   if (mustOwn && !isOwner) fail(403, 'Nur der Ersteller darf diesen Beitrag bearbeiten.');
-  if (v.visibility === 'private' && !isOwner) fail(404, 'Dieser Beitrag ist privat.');
+  if (v.visibility === 'private' && !isOwner && !isStaff(ctx.user)) fail(404, 'Dieser Beitrag ist privat.');
   return v;
 }
 
@@ -139,7 +141,7 @@ export function registerVideoRoutes(r) {
       if (!owner) return { videos: [] };
       if (!(await canViewProfile(db, user, owner))) return { videos: [], private: true };
       q.authorId = owner._id;
-      if (user && user._id === owner._id && query.includeAll === '1') delete q.visibility;
+      if (user && (user._id === owner._id || isStaff(user)) && query.includeAll === '1') delete q.visibility;
     }
     if (query.following === '1') {
       if (!user) return { videos: [] };

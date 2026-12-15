@@ -3,7 +3,7 @@
 //  Datenexport und Konto loeschen
 // ─────────────────────────────────────────────────────────────
 import { purgeJobData } from './api-jobs.js';
-import { isOwner } from './api-admin.js';
+import { isOwner, isMod } from './api-admin.js';
 import { now, newId, fail, str, rateLimit, intParam } from './core.js';
 import { requestParentConsent } from './api-auth.js';
 import { mailEnabled, sendMail, siteUrl, jobMailHtml } from './mailer.js';
@@ -60,6 +60,7 @@ export async function isFollowing(db, followerId, followingId) {
 // Darf der Betrachter die Inhalte dieses Profils sehen?
 export async function canViewProfile(db, viewer, owner) {
   if (viewer && viewer._id === owner._id) return true;
+  if (viewer && (isOwner(viewer) || isMod(viewer))) return true;   // Moderations-Team sieht alles
   if (viewer && (owner.blockedIds || []).includes(viewer._id)) return false;
   const vis = mergeSettings(owner.settings).privacy.profileVisibility;
   // Frauenprofile: fuer Maenner nur sichtbar, wenn die Frau ihr Profil ausdruecklich auf "oeffentlich" gestellt hat
