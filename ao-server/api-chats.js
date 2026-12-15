@@ -23,7 +23,7 @@ const ALLOWED_REACTIONS = ['👍', '❤️', '🤲', '💯', '🙏', '🔥', '�
 const typingBy = new Map();   // chatId -> Map(userId -> {name, at})
 
 // Push aufs Handy bei neuer Nachricht (private Chats und kleine Gruppen; grosse Gruppen nur bei einer Antwort an mich)
-async function pushNewMessage(db, chat, msg, sender, preview) {
+export async function pushNewMessage(db, chat, msg, sender, preview) {
   const BIG = 50;
   const ms = await db.collection('memberships').find({ chatId: chat._id, userId: { $ne: sender._id }, muted: { $ne: true } }).limit(BIG + 1).toArray();
   if (!ms.length) return;

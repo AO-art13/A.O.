@@ -2,7 +2,7 @@
 //  Merken, Reposts, Stories, Audioanrufe, verlaufseintrag loeschen
 // ─────────────────────────────────────────────────────────────
 import { createHmac } from 'node:crypto';
-import { dmChatFor, systemMessage } from './api-chats.js';
+import { dmChatFor, systemMessage, pushNewMessage } from './api-chats.js';
 import { pushToUser } from './api-push.js';
 import { now, newId, fail, str, rateLimit, oneOf } from './core.js';
 import { notify, loadUsersMap, canViewProfile } from './api-users.js';
@@ -157,6 +157,28 @@ export function registerSocialRoutes(r) {
     const s = await ctx.db.collection('stories').findOne({ _id: ctx.params.id });
     if (!s) return { ok: true };
     if (s.authorId !== ctx.user._id && !(s.viewers || []).includes(ctx.user._id)) await ctx.db.collection('stories').updateOne({ _id: s._id }, { $set: { viewers: [...(s.viewers || []), ctx.user._id].slice(-500) } });
+    return { ok: true };
+  }, { auth: true });
+
+  // Auf eine Story reagieren (Emoji) oder direkt antworten: kommt als Privatnachricht beim Autor an
+  r.post('/api/stories/:id/reply', async (ctx) => {
+    const { db, user, body } = ctx;
+    rateLimit('story-reply:' + user._id, 120, 3600000);
+    const s = await db.collection('stories').findOne({ _id: ctx.params.id });
+    if (!s || s.expiresAt <= now()) fail(404, 'Diese Story ist nicht mehr verfuegbar.');
+    if (s.authorId === user._id) fail(400, 'Du kannst nicht auf deine eigene Story antworten.');
+    const author = await db.collection('users').findOne({ _id: s.authorId });
+    if (!author || !(await canViewProfile(db, user, author))) fail(404, 'Diese Story ist nicht mehr verfuegbar.');
+    await assertCanDm(db, user, author);
+    const emoji = body.emoji ? String(body.emoji).trim() : '';
+    if (emoji && (emoji.length > 16 || !/^[\p{Extended_Pictographic}\uFE0F\u200D\p{Emoji_Modifier}]+$/u.test(emoji))) fail(400, 'Ungueltiges Emoji.');
+    const text = emoji || str(body.text, { max: 1000, min: 1, field: 'Nachricht' });
+    const chat = await dmChatFor(db, user, author);
+    const label = emoji ? 'Hat auf deine Story reagiert' : 'Antwort auf deine Story';
+    const msg = { _id: newId(), chatId: chat._id, type: 'text', senderId: user._id, text, reactions: [], hiddenFor: [], createdAt: now(), updatedAt: now(), replyTo: { id: null, text: (label + (s.caption ? ': ' + s.caption : '')).slice(0, 200), senderName: 'Story' }, storyId: s._id };
+    await db.collection('messages').insertOne(msg);
+    await db.collection('chats').updateOne({ _id: chat._id }, { $set: { lastMessage: { text: (emoji ? 'Story: ' : '') + text.slice(0, 110), senderName: user.name, senderId: user._id, type: 'text' }, lastMessageAt: msg.createdAt } });
+    pushNewMessage(db, chat, msg, user, (emoji ? 'Reaktion auf deine Story: ' : '') + text.slice(0, 120)).catch(() => {});
     return { ok: true };
   }, { auth: true });
 
