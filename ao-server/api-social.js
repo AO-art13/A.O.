@@ -257,7 +257,7 @@ export function registerSocialRoutes(r) {
     const { db, user, body } = ctx;
     const c = await db.collection('calls').findOne({ _id: ctx.params.id });
     if (!c || (c.callerId !== user._id && c.calleeId !== user._id) || c.state === 'ended') fail(404, 'Anruf nicht mehr verfuegbar.');
-    const type = oneOf(body.type, ['offer', 'answer', 'ice', 'cam'], null);
+    const type = oneOf(body.type, ['offer', 'answer', 'ice', 'cam', 'rejoin'], null);
     if (!type) fail(400, 'Ungueltiges Signal.');
     const data = JSON.stringify(body.data || {}).slice(0, 20000);
     const sigs = c.signals || [];
