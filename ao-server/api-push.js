@@ -27,6 +27,7 @@ async function init(db) {
 // Push an alle Geraete eines Nutzers; tote Abos werden entfernt. Fehler nie nach aussen reichen.
 export async function pushToUser(db, userId, payload, opts = {}) {
   try {
+    if (process.env.PUSH_DEBUG) console.log('PUSH', userId, JSON.stringify(payload));
     await init(db);
     const subs = await db.collection('pushSubs').find({ userId }).toArray();
     await Promise.all(subs.map(async (s) => {

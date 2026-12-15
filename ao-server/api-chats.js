@@ -12,6 +12,7 @@ import { now, newId, fail, str, bool, intParam, rateLimit, oneOf } from './core.
 import { userCard, isOnline, mergeSettings, searchRegex } from './model.js';
 import { loadUsersMap, isFollowing, notify } from './api-users.js';
 import { isMainId } from './maingroups.js';
+import { pushToUser } from './api-push.js';
 
 const MAX_EXTRA_GROUPS = 5;          // neben der Hauptgruppe
 const CHAT_VOICE_MAX_SECONDS = 300;
@@ -20,6 +21,33 @@ const ALLOWED_REACTIONS = ['👍', '❤️', '🤲', '💯', '🙏', '🔥', '�
 
 // ── Gruppen-Konfiguration ──
 const typingBy = new Map();   // chatId -> Map(userId -> {name, at})
+
+// Push aufs Handy bei neuer Nachricht (private Chats und kleine Gruppen; grosse Gruppen nur bei einer Antwort an mich)
+async function pushNewMessage(db, chat, msg, sender, preview) {
+  const BIG = 50;
+  const ms = await db.collection('memberships').find({ chatId: chat._id, userId: { $ne: sender._id }, muted: { $ne: true } }).limit(BIG + 1).toArray();
+  if (!ms.length) return;
+  const isDm = chat.type === 'dm';
+  let targets = ms;
+  if (!isDm && ms.length > BIG) {
+    let replyUid = null;
+    if (msg.replyTo && msg.replyTo.id) { const o = await db.collection('messages').findOne({ _id: msg.replyTo.id }); replyUid = o ? o.senderId : null; }
+    targets = replyUid ? ms.filter((m) => m.userId === replyUid) : [];
+  }
+  if (!targets.length) return;
+  const map = await loadUsersMap(db, targets.map((m) => m.userId));
+  const text = String(preview || '').slice(0, 140);
+  const payload = {
+    type: 'msg', chatId: chat._id, at: Date.now(), url: '/#/chat/' + chat._id,
+    title: isDm ? (sender.name || sender.username || 'A.O.') : (chat.name || 'A.O.'),
+    body: isDm ? text : `${sender.name || sender.username || ''}: ${text}`
+  };
+  for (const m of targets) {
+    const u = map.get(m.userId);
+    if (!u || (u.blockedIds || []).includes(sender._id)) continue;
+    pushToUser(db, m.userId, payload, { ttl: 3600, urgency: 'normal' });
+  }
+}
 
 export const GROUP_CATEGORIES = ['talk', 'glaube', 'wissen', 'gaming', 'tech', 'sport', 'kochen', 'natur', 'musik', 'kreativ', 'business', 'familie', 'hilfe', 'sonstiges'];
 export const GROUP_THEMES = ['dusk', 'oasis', 'saffron', 'night', 'rose', 'sea', 'emerald', 'sand'];
@@ -878,6 +906,7 @@ export function registerChatRoutes(r) {
     const preview = previewOf(msg);
     await db.collection('chats').updateOne({ _id: chat._id }, { $set: { lastMessage: { text: preview.slice(0, 120), senderName: user.name, senderId: user._id, type: msg.type }, lastMessageAt: msg.createdAt } });
     await db.collection('memberships').updateOne({ _id: me._id }, { $set: { lastReadAt: msg.createdAt, markedUnread: false, hidden: false } });
+    pushNewMessage(db, chat, msg, user, preview).catch(() => {});
     return { message: messageOut(msg, user, new Map([[user._id, user]])) };
   }, { auth: true });
 
