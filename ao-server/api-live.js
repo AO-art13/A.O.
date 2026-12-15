@@ -30,6 +30,9 @@ const streams = new Map();           // id -> Zustand der laufenden Uebertragung
 // Diese sehen nur: die sendende Person selbst, verifizierte Frauen, der Inhaber und die Moderation.
 const isVerifiedWoman = (u) => !!u && u.gender === 'female' && u.womenVerified === true;
 const visibleTo = (u, s) => !!u && (!s || s.audience !== 'verified-women' || u._id === s.hostId || isVerifiedWoman(u) || isOwner(u) || isMod(u));
+// Kommentare: Nur die sendende Person (sowie Inhaber/Moderation) sieht Maenner- und Frauen-Kommentare zusammen.
+// Alle anderen sehen die eigenen Geschlechts-Kommentare und die der sendenden Person.
+const chatVisible = (u, s, m) => m.host || u._id === s.hostId || isOwner(u) || isMod(u) || (m.g || '') === (u.gender || '');
 const canEnd = (u, s) => !!u && (u._id === s.hostId || isOwner(u) || isMod(u));
 
 // ── Container-Schnitt ─────────────────────────────────────────
@@ -183,7 +186,7 @@ export function registerLiveRoutes(r) {
     return {
       audience: s.audience, ended: s.ended, endReason: s.endReason || '', title: s.title, mime: s.mime, ready: !!s.init, latest: s.seq, first,
       viewers: n, peak: s.peak, hearts: s.hearts, startedAt: new Date(s.startedAt).toISOString(),
-      chat: s.chat.filter((m) => m.n > after), chatSeq: s.chatSeq,
+      chat: s.chat.filter((m) => m.n > after && chatVisible(user, s, m)), chatSeq: s.chatSeq,
       host: { id: s.hostId, name: s.hostName, username: s.hostUsername, avatarUrl: s.hostAvatar }, canEnd: canEnd(user, s), mine: host
     };
   }, { auth: true });
@@ -209,7 +212,7 @@ export function registerLiveRoutes(r) {
     rateLimit('live-chat:' + user._id, 20, 30 * 1000);
     const text = str(body.text, { max: 200, min: 1, field: 'Nachricht' });
     s.chatSeq += 1;
-    const m = { n: s.chatSeq, id: newId(), userId: user._id, name: user.name || user.username || '?', username: user.username || '', avatarUrl: user.avatarUrl || '', host: user._id === s.hostId, text, at: now() };
+    const m = { n: s.chatSeq, id: newId(), userId: user._id, name: user.name || user.username || '?', username: user.username || '', avatarUrl: user.avatarUrl || '', host: user._id === s.hostId, g: user.gender || '', text, at: now() };
     s.chat.push(m);
     while (s.chat.length > MAX_CHAT) s.chat.shift();
     return { message: m };
