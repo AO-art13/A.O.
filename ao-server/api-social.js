@@ -86,7 +86,8 @@ export function registerSocialRoutes(r) {
     const mediaType = oneOf(media.mediaType, ['image', 'video'], 'image');
     const story = {
       _id: newId(), authorId: user._id, media: { url: media.url, publicId: media.publicId, mediaType },
-      caption: str(body.caption || '', { max: 200, field: 'Text' }), createdAt: now(), expiresAt: iso(Date.now() + STORY_TTL_MS), viewers: []
+      caption: str(body.caption || '', { max: 200, field: 'Text' }), createdAt: now(), expiresAt: iso(Date.now() + STORY_TTL_MS), viewers: [],
+      archive: body.archive !== false     // in der privaten Galerie behalten (Standard)
     };
     await db.collection('stories').insertOne(story);
     return { id: story._id };
@@ -113,9 +114,43 @@ export function registerSocialRoutes(r) {
     }
     const out = [...groups.values()].sort((a, b) => (a.author.id === user._id ? -1 : b.author.id === user._id ? 1 : (a.allSeen - b.allSeen)));
     // Abgelaufene Stories nebenbei aufraeumen
-    const dead = all.filter((s) => s.expiresAt <= nowIso && s.expiresAt < iso(Date.now() - 6 * 3600 * 1000));
+    const dead = all.filter((s) => s.archive === false && s.expiresAt <= nowIso && s.expiresAt < iso(Date.now() - 6 * 3600 * 1000));
     for (const s of dead.slice(0, 20)) { try { ctx.storage.destroy(s.media.publicId, s.media.mediaType === 'video' ? 'video' : 'image'); } catch { /* egal */ } await db.collection('stories').deleteOne({ _id: s._id }); }
     return { stories: out };
+  }, { auth: true });
+
+  // Private Galerie: alle eigenen Stories (auch abgelaufene), nur fuer mich sichtbar
+  r.get('/api/stories/gallery', async (ctx) => {
+    const { db, user, query } = ctx;
+    const q = { authorId: user._id, archive: { $ne: false } };
+    if (query.before) q.createdAt = { $lt: String(query.before) };
+    const limit = 60;
+    const list = await db.collection('stories').find(q).sort({ createdAt: -1 }).limit(limit).toArray();
+    const nowIso = now();
+    return {
+      items: list.map((s) => ({ id: s._id, media: s.media, caption: s.caption, createdAt: s.createdAt, expiresAt: s.expiresAt, live: s.expiresAt > nowIso, views: (s.viewers || []).length })),
+      hasMore: list.length === limit, cursor: list.length ? list[list.length - 1].createdAt : ''
+    };
+  }, { auth: true });
+
+  // Aus der Galerie noch einmal fuer 24 Stunden teilen
+  r.post('/api/stories/:id/reshare', async (ctx) => {
+    const { db, user } = ctx;
+    rateLimit('story:' + user._id, 30, 3600000);
+    const s = await db.collection('stories').findOne({ _id: ctx.params.id });
+    if (!s || s.authorId !== user._id) fail(404, 'Story nicht gefunden.');
+    await db.collection('stories').updateOne({ _id: s._id }, { $set: { createdAt: now(), expiresAt: iso(Date.now() + STORY_TTL_MS), viewers: [], archive: true } });
+    return { ok: true };
+  }, { auth: true });
+
+  // Nur aus dem 24-Stunden-Feed nehmen, in der Galerie behalten
+  r.post('/api/stories/:id/unshare', async (ctx) => {
+    const { db, user } = ctx;
+    const s = await db.collection('stories').findOne({ _id: ctx.params.id });
+    if (!s || s.authorId !== user._id) fail(404, 'Story nicht gefunden.');
+    if (s.archive === false) { try { ctx.storage.destroy(s.media.publicId, s.media.mediaType === 'video' ? 'video' : 'image'); } catch { /* egal */ } await db.collection('stories').deleteOne({ _id: s._id }); }
+    else await db.collection('stories').updateOne({ _id: s._id }, { $set: { expiresAt: iso(Date.now() - 1000) } });
+    return { ok: true };
   }, { auth: true });
 
   r.post('/api/stories/:id/view', async (ctx) => {
