@@ -33,6 +33,7 @@ const visibleTo = (u, s) => !!u && (!s || s.audience !== 'verified-women' || u._
 // Kommentare: Nur die sendende Person (sowie Inhaber/Moderation) sieht Maenner- und Frauen-Kommentare zusammen.
 // Alle anderen sehen die eigenen Geschlechts-Kommentare und die der sendenden Person.
 const chatVisible = (u, s, m) => m.host || u._id === s.hostId || isOwner(u) || isMod(u) || (m.g || '') === (u.gender || '');
+const pushEv = (s, type, m, extra = {}) => { s.evSeq += 1; s.ev.push({ n: s.evSeq, type, id: m.id, host: !!m.host, userId: m.userId, g: m.g || '', ...extra }); while (s.ev.length > 400) s.ev.shift(); };
 const canEnd = (u, s) => !!u && (u._id === s.hostId || isOwner(u) || isMod(u));
 
 // ── Container-Schnitt ─────────────────────────────────────────
@@ -134,7 +135,7 @@ export function registerLiveRoutes(r) {
       id: newId(), hostId: user._id, hostName: user.name || user.username || '?', hostUsername: user.username || '', hostAvatar: user.avatarUrl || '',
       gender: user.gender, audience, title, mime, kind, source: body.source === 'screen' ? 'screen' : 'camera',
       startedAt: Date.now(), lastFromHost: Date.now(), seq: 0, segs: [], init: null, pending: null,
-      viewers: new Map(), peak: 0, hearts: 0, chat: [], chatSeq: 0, banned: new Set(), thumb: '', ended: false,
+      viewers: new Map(), peak: 0, hearts: 0, chat: [], chatSeq: 0, ev: [], evSeq: 0, banned: new Set(), thumb: '', ended: false,
       lastChatAt: new Map()
     };
     streams.set(s.id, s);
@@ -182,11 +183,13 @@ export function registerLiveRoutes(r) {
     }
     const n = viewerCount(s); s.peak = Math.max(s.peak, n);
     const after = Math.max(0, Number(query.chat) || 0);
+    const evAfter = Math.max(0, Number(query.ev) || 0);
     const first = s.segs.length ? s.segs[0].seq : s.seq + 1;
     return {
       audience: s.audience, ended: s.ended, endReason: s.endReason || '', title: s.title, mime: s.mime, ready: !!s.init, latest: s.seq, first,
       viewers: n, peak: s.peak, hearts: s.hearts, startedAt: new Date(s.startedAt).toISOString(),
       chat: s.chat.filter((m) => m.n > after && chatVisible(user, s, m)), chatSeq: s.chatSeq,
+      events: s.ev.filter((e) => e.n > evAfter && chatVisible(user, s, e)).map(({ n, type, id, text, silent }) => ({ n, type, id, text, silent })), evSeq: s.evSeq,
       host: { id: s.hostId, name: s.hostName, username: s.hostUsername, avatarUrl: s.hostAvatar }, canEnd: canEnd(user, s), mine: host
     };
   }, { auth: true });
@@ -210,9 +213,14 @@ export function registerLiveRoutes(r) {
     if (s.ended) fail(410, 'Die Übertragung ist beendet.');
     if (s.banned.has(user._id)) fail(403, 'Du wurdest von dieser Übertragung ausgeschlossen.');
     rateLimit('live-chat:' + user._id, 20, 30 * 1000);
-    const text = str(body.text, { max: 200, min: 1, field: 'Nachricht' });
+    let img = '';
+    if (body.image) {
+      img = String(body.image);
+      if (!/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(img) || img.length > 160000) fail(400, 'Ungültiges Bild.');
+    }
+    const text = img ? String(body.text || '').trim().slice(0, 200) : str(body.text, { max: 200, min: 1, field: 'Nachricht' });
     s.chatSeq += 1;
-    const m = { n: s.chatSeq, id: newId(), userId: user._id, name: user.name || user.username || '?', username: user.username || '', avatarUrl: user.avatarUrl || '', host: user._id === s.hostId, g: user.gender || '', text, at: now() };
+    const m = { n: s.chatSeq, id: newId(), userId: user._id, name: user.name || user.username || '?', username: user.username || '', avatarUrl: user.avatarUrl || '', host: user._id === s.hostId, g: user.gender || '', text, img, at: now() };
     s.chat.push(m);
     while (s.chat.length > MAX_CHAT) s.chat.shift();
     return { message: m };
@@ -234,14 +242,32 @@ export function registerLiveRoutes(r) {
     const uid = str(body.userId, { max: 60, min: 1, field: 'Person' });
     if (uid === s.hostId) fail(400, 'Das geht nicht.');
     s.banned.add(uid); s.viewers.delete(uid);
+    for (const m of s.chat) if (m.userId === uid) pushEv(s, 'del', m, { silent: true });
     s.chat = s.chat.filter((m) => m.userId !== uid);
     return { ok: true };
   }, { auth: true });
 
+  // Loeschen: Verfasser, Sender, Inhaber oder Moderation. Gilt fuer alle im Chat.
   r.post('/api/live/:id/delete-message', async ({ user, params, body }) => {
     const s = get({ user, params });
-    if (user._id !== s.hostId && !isOwner(user) && !isMod(user)) fail(403, 'Nur die sendende Person darf das.');
-    s.chat = s.chat.filter((m) => m.id !== String(body.id || ''));
+    const m = s.chat.find((x) => x.id === String(body.id || ''));
+    if (!m) return { ok: true };
+    if (m.userId !== user._id && user._id !== s.hostId && !isOwner(user) && !isMod(user)) fail(403, 'Nicht erlaubt.');
+    s.chat = s.chat.filter((x) => x !== m);
+    pushEv(s, 'del', m);
+    return { ok: true };
+  }, { auth: true });
+
+  // Bearbeiten: nur die eigene Nachricht
+  r.post('/api/live/:id/edit-message', async ({ user, params, body }) => {
+    const s = get({ user, params });
+    if (s.ended) fail(410, 'Die Übertragung ist beendet.');
+    const m = s.chat.find((x) => x.id === String(body.id || ''));
+    if (!m) fail(404, 'Nachricht nicht mehr vorhanden.');
+    if (m.userId !== user._id) fail(403, 'Du kannst nur deine eigene Nachricht bearbeiten.');
+    const text = m.img ? String(body.text || '').trim().slice(0, 200) : str(body.text, { max: 200, min: 1, field: 'Nachricht' });
+    m.text = text; m.edited = true;
+    pushEv(s, 'edit', m, { text });
     return { ok: true };
   }, { auth: true });
 
