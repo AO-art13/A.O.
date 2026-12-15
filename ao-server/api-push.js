@@ -56,6 +56,15 @@ export function registerPushRoutes(r) {
     return { ok: true };
   }, { auth: true });
 
+  // Testnachricht an die eigenen Geraete (zeigt auch, wie viele Geraete angemeldet sind)
+  r.post('/api/push/test', async (ctx) => {
+    const { db, user } = ctx;
+    rateLimit('push-test:' + user._id, 6, 600000);
+    const devices = await db.collection('pushSubs').countDocuments({ userId: user._id });
+    if (devices) await pushToUser(db, user._id, { type: 'msg', chatId: '', at: Date.now(), url: '/', title: 'A.O.', body: 'Test: Benachrichtigungen funktionieren.' }, { ttl: 120, urgency: 'high' });
+    return { devices };
+  }, { auth: true });
+
   r.post('/api/push/unsubscribe', async (ctx) => {
     const ep = ctx.body && ctx.body.endpoint;
     if (ep) await ctx.db.collection('pushSubs').deleteMany({ userId: ctx.user._id, endpoint: String(ep) });
