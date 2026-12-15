@@ -19,6 +19,8 @@ const EDIT_WINDOW_MS = 15 * 60 * 1000;
 const ALLOWED_REACTIONS = ['👍', '❤️', '🤲', '💯', '🙏', '🔥', '👏', '🎉'];
 
 // ── Gruppen-Konfiguration ──
+const typingBy = new Map();   // chatId -> Map(userId -> {name, at})
+
 export const GROUP_CATEGORIES = ['talk', 'glaube', 'wissen', 'gaming', 'tech', 'sport', 'kochen', 'natur', 'musik', 'kreativ', 'business', 'familie', 'hilfe', 'sonstiges'];
 export const GROUP_THEMES = ['dusk', 'oasis', 'saffron', 'night', 'rose', 'sea', 'emerald', 'sand'];
 const SLOW_MODES = [0, 5, 10, 30, 60, 300, 900, 3600];
@@ -778,6 +780,16 @@ export function registerChatRoutes(r) {
   }, { auth: true });
 
   // Nachrichten laden (since = fuer Live-Aktualisierung, before = aeltere)
+  // "schreibt ..." (fluechtig, nur im Speicher)
+  r.post('/api/chats/:id/typing', async (ctx) => {
+    const { db, user, params } = ctx;
+    const chat = await getChat(db, params.id);
+    await getMembership(db, chat._id, user._id);
+    let m = typingBy.get(chat._id); if (!m) { m = new Map(); typingBy.set(chat._id, m); }
+    m.set(user._id, { name: user.name || user.username || '', at: Date.now() });
+    return { ok: true };
+  }, { auth: true });
+
   r.get('/api/chats/:id/messages', async (ctx) => {
     const { db, user, params, query } = ctx;
     const chat = await getChat(db, params.id);
@@ -799,7 +811,9 @@ export function registerChatRoutes(r) {
       .filter((x) => !blocked.has(x.senderId))
       .map((x) => messageOut(x, user, usersMap));
     const cursor = list.reduce((max, x) => (x.updatedAt > max ? x.updatedAt : max), String(query.since || ''));
-    return { messages, cursor, hasMore: !query.since && list.length === limit, otherLastReadAt: await dmReadState(db, chat, user) };
+    const tm = typingBy.get(chat._id); const typing = [];
+    if (tm) for (const [uid, v] of tm) { if (Date.now() - v.at > 5000) tm.delete(uid); else if (uid !== user._id && !blocked.has(uid)) typing.push(v.name); }
+    return { messages, cursor, hasMore: !query.since && list.length === limit, otherLastReadAt: await dmReadState(db, chat, user), typing };
   }, { auth: true });
 
   // Nachricht senden (Text, Antwort oder Umfrage)
@@ -860,6 +874,7 @@ export function registerChatRoutes(r) {
       }
     }
     await db.collection('messages').insertOne(msg);
+    { const tm = typingBy.get(chat._id); if (tm) tm.delete(user._id); }
     const preview = previewOf(msg);
     await db.collection('chats').updateOne({ _id: chat._id }, { $set: { lastMessage: { text: preview.slice(0, 120), senderName: user.name, senderId: user._id, type: msg.type }, lastMessageAt: msg.createdAt } });
     await db.collection('memberships').updateOne({ _id: me._id }, { $set: { lastReadAt: msg.createdAt, markedUnread: false, hidden: false } });
