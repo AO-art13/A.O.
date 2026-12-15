@@ -25,7 +25,11 @@ const MAX_CHAT = 200;
 /** @type {Map<string, any>} */
 const streams = new Map();           // id -> Zustand der laufenden Uebertragung
 
-const visibleTo = (u) => !!u;   // Strahl ist bewusst nicht nach Geschlecht getrennt: alle angemeldeten Personen sehen alle Uebertragungen
+// Strahl ist nicht nach Geschlecht getrennt: alle angemeldeten Personen sehen alle Uebertragungen.
+// Ausnahme: Frauen koennen beim Start waehlen, nur fuer verifizierte Frauen zu senden (audience 'verified-women').
+// Diese sehen nur: die sendende Person selbst, verifizierte Frauen, der Inhaber und die Moderation.
+const isVerifiedWoman = (u) => !!u && u.gender === 'female' && u.womenVerified === true;
+const visibleTo = (u, s) => !!u && (!s || s.audience !== 'verified-women' || u._id === s.hostId || isVerifiedWoman(u) || isOwner(u) || isMod(u));
 const canEnd = (u, s) => !!u && (u._id === s.hostId || isOwner(u) || isMod(u));
 
 // ── Container-Schnitt ─────────────────────────────────────────
@@ -91,7 +95,7 @@ setInterval(sweep, 5000).unref?.();
 const card = (s, u) => ({
   id: s.id, title: s.title, kind: s.source, startedAt: new Date(s.startedAt).toISOString(), viewers: viewerCount(s), hearts: s.hearts,
   host: { id: s.hostId, name: s.hostName, username: s.hostUsername, avatarUrl: s.hostAvatar },
-  thumb: s.thumb || '', mine: !!u && u._id === s.hostId, gender: s.gender
+  audience: s.audience, thumb: s.thumb || '', mine: !!u && u._id === s.hostId, gender: s.gender
 });
 
 function binary(res, buf, type = 'application/octet-stream') {
@@ -102,14 +106,14 @@ function binary(res, buf, type = 'application/octet-stream') {
 function get(ctx) {
   const s = streams.get(ctx.params.id);
   if (!s) fail(404, 'Diese Übertragung gibt es nicht (mehr).');
-  if (!visibleTo(ctx.user)) fail(403, 'Diese Übertragung ist für dich nicht sichtbar.');
+  if (!visibleTo(ctx.user, s)) fail(403, 'Diese Übertragung ist für dich nicht sichtbar.');
   return s;
 }
 
 export function registerLiveRoutes(r) {
   // Liste aller laufenden Uebertragungen (nur die fuer mich sichtbaren)
   r.get('/api/live', async ({ user }) => {
-    const list = [...streams.values()].filter((s) => !s.ended && visibleTo(user)).sort((a, b) => viewerCount(b) - viewerCount(a) || b.startedAt - a.startedAt);
+    const list = [...streams.values()].filter((s) => !s.ended && visibleTo(user, s)).sort((a, b) => viewerCount(b) - viewerCount(a) || b.startedAt - a.startedAt);
     return { streams: list.map((s) => card(s, user)) };
   }, { auth: true });
 
@@ -121,9 +125,11 @@ export function registerLiveRoutes(r) {
     const kind = /mp4/i.test(mime) ? 'mp4' : /webm/i.test(mime) ? 'webm' : '';
     if (!kind) fail(400, 'Dieses Videoformat wird nicht unterstützt.');
     const title = str(body.title, { max: 80, min: 1, field: 'Titel' });
+    const audience = body.audience === 'verified-women' ? 'verified-women' : 'all';
+    if (audience === 'verified-women' && user.gender !== 'female') fail(400, 'Diese Einstellung gibt es nur für Frauen.');
     const s = {
       id: newId(), hostId: user._id, hostName: user.name || user.username || '?', hostUsername: user.username || '', hostAvatar: user.avatarUrl || '',
-      gender: user.gender, title, mime, kind, source: body.source === 'screen' ? 'screen' : 'camera',
+      gender: user.gender, audience, title, mime, kind, source: body.source === 'screen' ? 'screen' : 'camera',
       startedAt: Date.now(), lastFromHost: Date.now(), seq: 0, segs: [], init: null, pending: null,
       viewers: new Map(), peak: 0, hearts: 0, chat: [], chatSeq: 0, banned: new Set(), thumb: '', ended: false,
       lastChatAt: new Map()
@@ -134,6 +140,7 @@ export function registerLiveRoutes(r) {
       const subs = await db.collection('follows').find({ followingId: user._id }).toArray();
       const ids = new Set(subs.map((f) => f.followerId));
       for (const id of ids) {
+        if (audience === 'verified-women') { const fu = await db.collection('users').findOne({ _id: id }, { projection: { gender: 1, womenVerified: 1 } }); if (!isVerifiedWoman(fu)) continue; }
         await notify(db, id, 'live', user, { liveId: s.id, text: `${s.hostName} sendet jetzt live: ${title}`, textEn: `${s.hostName} is live now: ${title}`, link: '#/strahl/' + s.id });
       }
     } catch { /* Benachrichtigung ist optional */ }
@@ -174,7 +181,7 @@ export function registerLiveRoutes(r) {
     const after = Math.max(0, Number(query.chat) || 0);
     const first = s.segs.length ? s.segs[0].seq : s.seq + 1;
     return {
-      ended: s.ended, endReason: s.endReason || '', title: s.title, mime: s.mime, ready: !!s.init, latest: s.seq, first,
+      audience: s.audience, ended: s.ended, endReason: s.endReason || '', title: s.title, mime: s.mime, ready: !!s.init, latest: s.seq, first,
       viewers: n, peak: s.peak, hearts: s.hearts, startedAt: new Date(s.startedAt).toISOString(),
       chat: s.chat.filter((m) => m.n > after), chatSeq: s.chatSeq,
       host: { id: s.hostId, name: s.hostName, username: s.hostUsername, avatarUrl: s.hostAvatar }, canEnd: canEnd(user, s), mine: host
