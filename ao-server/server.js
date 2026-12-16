@@ -76,7 +76,7 @@ async function createIndexes(db) {
     ['messages', { chatId: 1, createdAt: -1 }], ['messages', { chatId: 1, updatedAt: 1 }],
     ['notifications', { userId: 1, createdAt: -1 }],
     ['pictures', { visibility: 1, createdAt: -1 }], ['pictures', { authorId: 1, createdAt: -1 }], ['pictures', { tags: 1 }],
-    ['pic_comments', { pictureId: 1, section: 1, createdAt: -1 }], ['pic_likes', { pictureId: 1 }], ['pic_reposts', { userId: 1, createdAt: -1 }], ['pic_saves', { userId: 1, createdAt: -1 }]
+    ['pic_comments', { pictureId: 1, section: 1, createdAt: -1 }], ['pic_likes', { pictureId: 1 }], ['pic_reposts', { userId: 1, createdAt: -1 }], ['pic_saves', { userId: 1, createdAt: -1 }], ['pic_batons', { toId: 1, done: 1 }], ['pictures', { 'relay.rootId': 1 }]
   ];
   for (const [col, spec] of idx) {
     try { await db.collection(col).createIndex(spec); } catch (e) { console.warn('Index', col, e.message); }

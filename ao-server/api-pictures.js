@@ -1,8 +1,9 @@
 // ─────────────────────────────────────────────────────────────
 //  A.O. Pictures: Bilder-Beitraege mit Herz (1 pro Person), Kommentaren,
-//  Reposts, Merken, Teilen – und der "Enthuellung":
-//  Ein Bild kann verschleiert gepostet werden und wird erst sichtbar, wenn die
-//  Community das Herz-Ziel erreicht (oder die Zeit abgelaufen ist).
+//  Reposts, Merken, Teilen – und die "Bildstaffel":
+//  Jemand startet eine Staffel mit Thema und erstem Bild, andere fuehren sie mit
+//  eigenen Bildern weiter und geben den Staffelstab per @Name an Freunde weiter.
+//  Staffeln bleiben innerhalb eines Geschlechts (Frauen-Staffeln nur fuer verifizierte Frauen).
 //
 //  Geschlechter-Regeln (hart, serverseitig):
 //   • Bilder von Maennern: fuer Maenner und Frauen sichtbar.
@@ -51,77 +52,57 @@ async function loadPicture(ctx) {
   const author = await ctx.db.collection('users').findOne({ _id: p.authorId });
   const gate = makeGate(ctx.db, ctx.user, new Map(author ? [[author._id, author]] : []));
   if (!(await gate(p))) fail(404, 'Dieses Bild ist nicht verfuegbar.');
-  return { p: await ensureUnveil(ctx.db, p), author };
+  return { p, author };
 }
 
-// ── Enthuellung ─────────────────────────────────────────────
-const isLocked = (p) => !!(p.unveil && !p.unveil.unlocked);
+// ── Staffel ─────────────────────────────────────────────────
+const RELAY_TITLE_MAX = 80;
+const relayRoot = (p) => (p.relay ? p.relay.rootId : null);
+const batonKey = (rootId, userId) => rootId + ':' + userId;
+const relayLink = (rootId) => '#/pictures/relay/' + rootId;
 
-async function unlock(db, p, byUser) {
-  const res = await db.collection('pictures').updateOne(
-    { _id: p._id, 'unveil.unlocked': { $ne: true } },
-    { $set: { 'unveil.unlocked': true, 'unveil.unlockedAt': now(), 'unveil.unlockedBy': byUser ? byUser._id : null } }
-  );
-  if (!res || !res.modifiedCount) return false;
-  // Alle, die ein Herz gegeben haben (und den Ersteller) benachrichtigen
-  const hearts = await db.collection('pic_likes').find({ pictureId: p._id }).limit(300).toArray();
-  const ids = new Set(hearts.map((h) => h.userId)); ids.add(p.authorId);
-  const author = await db.collection('users').findOne({ _id: p.authorId });
-  for (const uid of ids) {
-    if (byUser && uid === byUser._id) continue;
-    await notify(db, uid, 'pic-reveal', uid === p.authorId ? null : author, { pictureId: p._id, link: '#/picture/' + p._id, title: (p.caption || '').slice(0, 80), byName: byUser ? byUser.name : '' }).catch(() => {});
+async function afterRelayJoin(db, user, doc, head) {
+  const entries = await relayEntries(db, doc.relay.rootId);
+  const previous = entries.filter((e) => e._id !== doc._id).pop();
+  await db.collection('pictures').updateOne({ _id: head._id }, { $set: { relayLastAt: now() } });
+  await db.collection('pic_batons').updateOne({ _id: batonKey(doc.relay.rootId, user._id) }, { $set: { done: true, doneAt: now() } }).catch(() => {});
+  const targets = new Set([previous && previous.authorId, head.authorId].filter(Boolean));
+  targets.delete(user._id);
+  for (const uid of targets) {
+    await notify(db, uid, 'pic-relay', user, { pictureId: doc._id, rootId: doc.relay.rootId, title: doc.relay.title, link: relayLink(doc.relay.rootId) }).catch(() => {});
   }
-  return true;
 }
 
-async function ensureUnveil(db, p) {
-  if (!isLocked(p)) return p;
-  const u = p.unveil;
-  const due = (u.mode === 'time' && u.at && Date.now() >= Date.parse(u.at)) || (u.mode === 'likes' && (p.likes || 0) >= (u.goal || 1));
-  if (!due) return p;
-  await unlock(db, p, null);
-  return (await db.collection('pictures').findOne({ _id: p._id })) || p;
+async function relayEntries(db, rootId) {
+  return db.collection('pictures').find({ 'relay.rootId': rootId }).sort({ 'relay.seq': 1 }).limit(500).toArray();
 }
 
-let lastSweep = 0;
-async function sweepDue(db) {
-  if (Date.now() - lastSweep < 20000) return;
-  lastSweep = Date.now();
-  const due = await db.collection('pictures').find({ 'unveil.unlocked': false, 'unveil.mode': 'time', 'unveil.at': { $lte: now() } }).limit(50).toArray();
-  for (const p of due) await unlock(db, p, null).catch(() => {});
+async function relayCounts(db, rootIds) {
+  const map = new Map();
+  if (!rootIds.length) return map;
+  const rows = await db.collection('pictures').find({ 'relay.rootId': { $in: rootIds }, visibility: 'public' }).limit(5000).toArray();
+  rows.forEach((x) => map.set(x.relay.rootId, (map.get(x.relay.rootId) || 0) + 1));
+  return map;
 }
 
 // ── Ausgabe ─────────────────────────────────────────────────
-function imageOut(im, reveal) {
+function imageOut(im) {
   const out = { width: im.width || 0, height: im.height || 0, lqip: im.lqip || '', color: im.color || '#1c1830', alt: im.alt || '' };
-  if (reveal) { out.url = im.url; out.thumb = im.thumb || im.url; }
+  out.url = im.url; out.thumb = im.thumb || im.url;
   return out;
 }
 
 async function pictureOut(db, p, author, viewer, extra = {}) {
   const mine = !!viewer && viewer._id === p.authorId;
-  const staff = isStaff(viewer);
-  const locked = isLocked(p);
-  const reveal = !locked || mine || staff;
   const womenSection = p.womenOnly || isWomanAuthor(author);
   const viewerSection = viewer ? sectionOfUser(viewer) : 'men';
   const commentCount = womenSection || viewerSection === 'women' ? (p.commentsWomen || 0) : (p.commentsMen || 0);
-  let unveil = null;
-  if (p.unveil) {
-    let by = null;
-    if (p.unveil.unlockedBy) { const u = await db.collection('users').findOne({ _id: p.unveil.unlockedBy }); by = u ? userCard(u) : null; }
-    unveil = {
-      mode: p.unveil.mode, goal: p.unveil.goal || 0, at: p.unveil.at || null, unlocked: !!p.unveil.unlocked,
-      unlockedAt: p.unveil.unlockedAt || null, unlockedBy: by,
-      progress: p.unveil.mode === 'likes' ? Math.min(1, (p.likes || 0) / Math.max(1, p.unveil.goal || 1)) : null
-    };
-  }
   return {
     id: p._id,
     author: { ...userCard(author), gender: author ? author.gender || null : null },
     caption: p.caption || '',
     tags: p.tags || [],
-    images: (p.images || []).map((im) => imageOut(im, reveal)),
+    images: (p.images || []).map((im) => imageOut(im)),
     likes: p.likes || 0,
     comments: commentCount,
     reposts: Math.max(0, p.reposts || 0),
@@ -131,9 +112,7 @@ async function pictureOut(db, p, author, viewer, extra = {}) {
     visibility: p.visibility,
     underReview: !!p.underReview,
     createdAt: p.createdAt,
-    locked: locked && !mine && !staff,
-    veiled: locked,
-    unveil,
+    relay: p.relay ? { rootId: p.relay.rootId, title: p.relay.title, seq: p.relay.seq, count: p.relay.seq } : null,
     mine,
     ...extra
   };
@@ -157,9 +136,11 @@ async function present(db, list, viewer) {
     liked = new Set(a.map((x) => x.pictureId)); saved = new Set(b.map((x) => x.pictureId)); reposted = new Set(c.map((x) => x.pictureId));
   }
   const out = [];
+  const counts = await relayCounts(db, [...new Set(visible.map(relayRoot).filter(Boolean))]);
   for (const p of visible) {
-    const fresh = await ensureUnveil(db, p);
-    out.push(await pictureOut(db, fresh, authors.get(p.authorId), viewer, viewer ? { liked: liked.has(p._id), saved: saved.has(p._id), reposted: reposted.has(p._id) } : {}));
+    const o = await pictureOut(db, p, authors.get(p.authorId), viewer, viewer ? { liked: liked.has(p._id), saved: saved.has(p._id), reposted: reposted.has(p._id) } : {});
+    if (o.relay) o.relay.count = counts.get(o.relay.rootId) || 1;
+    out.push(o);
   }
   return out;
 }
@@ -192,8 +173,7 @@ export function registerPictureRoutes(r) {
   // Feed: entdecken | following | unveil | saved | author=<id> | reposts (von author)
   r.get('/api/pictures', async (ctx) => {
     const { db, query, user } = ctx;
-    await sweepDue(db);
-    const tab = oneOf(query.tab, ['explore', 'following', 'unveil', 'saved', 'reposts'], 'explore');
+    const tab = oneOf(query.tab, ['explore', 'following', 'relays', 'saved', 'reposts'], 'explore');
     const limit = intParam(query.limit, { min: 1, max: 40, fallback: 12 });
     const before = query.before ? String(query.before) : '';
     const base = { visibility: 'public' };
@@ -213,13 +193,11 @@ export function registerPictureRoutes(r) {
       return items.map((x) => (byId.has(x.p._id) ? { ...byId.get(x.p._id), repostedBy: x.by || null, activityAt: x.at } : null)).filter(Boolean);
     };
 
-    // Enthuellungen: nach Fortschritt sortiert
-    if (tab === 'unveil') {
-      const rows = await db.collection('pictures').find({ ...base, 'unveil.unlocked': false }).sort({ createdAt: -1 }).limit(150).toArray();
-      const score = (p) => (p.unveil.mode === 'likes' ? (p.likes || 0) / Math.max(1, p.unveil.goal || 1) : Math.max(0, 1 - (Date.parse(p.unveil.at) - Date.now()) / (7 * 86400000)));
-      rows.sort((a, b) => score(b) - score(a));
-      const list = await finish(rows.slice(0, limit * 3).map((p) => ({ p, at: p.createdAt })));
-      return { pictures: list.slice(0, limit), more: false, next: null };
+    // Staffeln: Startbilder, nach letzter Aktivitaet
+    if (tab === 'relays') {
+      const rows = await db.collection('pictures').find({ ...base, relayHead: true }).sort({ relayLastAt: -1 }).limit(limit * 3).toArray();
+      const list = (await finish(rows.map((p) => ({ p, at: p.relayLastAt || p.createdAt })))).slice(0, limit);
+      return { pictures: list, more: false, next: null };
     }
 
     // Gemerkt: nur eigene Merkliste
@@ -309,6 +287,81 @@ export function registerPictureRoutes(r) {
     return { tags: [...count.entries()].sort((a, b) => b[1] - a[1]).slice(0, 14).map(([tag, n]) => ({ tag, count: Math.round(n) })) };
   });
 
+  // ── Staffel: Verlauf ──
+  r.get('/api/pictures/relay/:rootId', async (ctx) => {
+    const { db, user } = ctx;
+    const entries = await relayEntries(db, ctx.params.rootId);
+    if (!entries.length) fail(404, 'Diese Staffel gibt es nicht (mehr).');
+    const authors = await loadUsersMap(db, entries.map((e) => e.authorId));
+    const gate = makeGate(db, user, authors);
+    const visible = [];
+    for (const e of entries) if (await gate(e)) visible.push(e);
+    if (!visible.length) fail(404, 'Diese Staffel ist nicht verfuegbar.');
+    const shown = await present(db, visible, user);
+    const head = entries[0];
+    const starter = authors.get(head.authorId);
+    const joined = !!user && entries.some((e) => e.authorId === user._id);
+    const sameGender = !!user && !!user.gender && (starter.gender || null) === user.gender && (user.gender !== 'female' || !!user.womenVerified);
+    const baton = user && !joined ? await db.collection('pic_batons').findOne({ _id: batonKey(head.relay.rootId, user._id), done: false }) : null;
+    const from = baton ? await db.collection('users').findOne({ _id: baton.fromId }) : null;
+    const people = [];
+    for (const e of visible) { const a = authors.get(e.authorId); if (a && !people.some((x) => x.id === a._id)) people.push(userCard(a)); }
+    return {
+      relay: {
+        rootId: head.relay.rootId, title: head.relay.title, count: visible.length, starter: userCard(starter), people: people.slice(0, 14),
+        womenOnly: !!head.womenOnly, joined, canJoin: head.visibility === 'public' && sameGender && !joined,
+        baton: from ? { from: userCard(from), at: baton.createdAt } : null
+      },
+      entries: shown
+    };
+  });
+
+  // Staffelstab an andere weitergeben (nur wer selbst mitgemacht hat)
+  r.post('/api/pictures/relay/:rootId/baton', async (ctx) => {
+    const { db, user, body } = ctx;
+    rateLimit('pic-baton:' + user._id, 20, 3600000);
+    const entries = await relayEntries(db, ctx.params.rootId);
+    if (!entries.length) fail(404, 'Diese Staffel gibt es nicht (mehr).');
+    if (!entries.some((e) => e.authorId === user._id)) fail(403, 'Du kannst den Staffelstab erst weitergeben, nachdem du mitgemacht hast.');
+    const head = entries[0];
+    const names = [...new Set((Array.isArray(body.usernames) ? body.usernames : []).map((x) => String(x).trim().replace(/^@/, '').toLowerCase()).filter(Boolean))].slice(0, 5);
+    if (!names.length) fail(400, 'Bitte gib mindestens einen Namen an.');
+    const results = [];
+    for (const name of names) {
+      const t = await db.collection('users').findOne({ username: name });
+      const no = (reason) => results.push({ username: name, ok: false, reason });
+      if (!t || t.suspended) { no('Nicht gefunden'); continue; }
+      if (t._id === user._id) { no('Das bist du'); continue; }
+      if ((t.blockedIds || []).includes(user._id) || (user.blockedIds || []).includes(t._id)) { no('Nicht moeglich'); continue; }
+      if ((t.gender || null) !== (head.womenOnly ? 'female' : 'male') || (t.gender === 'female' && !t.womenVerified)) { no(head.womenOnly ? 'Nur verifizierte Frauen' : 'Nur Maenner'); continue; }
+      if (entries.some((e) => e.authorId === t._id)) { no('Schon dabei'); continue; }
+      const key = batonKey(head.relay.rootId, t._id);
+      if (await db.collection('pic_batons').findOne({ _id: key, done: false })) { no('Hat den Staffelstab schon'); continue; }
+      await db.collection('pic_batons').deleteOne({ _id: key }).catch(() => {});
+      await db.collection('pic_batons').insertOne({ _id: key, rootId: head.relay.rootId, fromId: user._id, toId: t._id, done: false, createdAt: now() });
+      await notify(db, t._id, 'pic-baton', user, { rootId: head.relay.rootId, title: head.relay.title, link: relayLink(head.relay.rootId) }).catch(() => {});
+      results.push({ username: t.username, name: t.name, ok: true });
+    }
+    return { results };
+  }, { auth: true });
+
+  // Meine offenen Staffelstaebe ("Du bist dran")
+  r.get('/api/pictures/batons', async (ctx) => {
+    const { db, user } = ctx;
+    const rows = await db.collection('pic_batons').find({ toId: user._id, done: false }).sort({ createdAt: -1 }).limit(10).toArray();
+    const out = [];
+    for (const b of rows) {
+      const entries = await relayEntries(db, b.rootId);
+      const head = entries[0];
+      if (!head) continue;
+      const [pic] = await present(db, [head], user);
+      if (!pic) continue;
+      const from = await db.collection('users').findOne({ _id: b.fromId });
+      out.push({ rootId: b.rootId, title: head.relay.title, count: pic.relay ? pic.relay.count : 1, from: from ? userCard(from) : null, picture: pic, at: b.createdAt });
+    }
+    return { batons: out };
+  }, { auth: true });
+
   r.get('/api/pictures/:id', async (ctx) => {
     const { p, author } = await loadPicture(ctx);
     const [out] = await present(ctx.db, [p], ctx.user);
@@ -327,28 +380,32 @@ export function registerPictureRoutes(r) {
     if (raw.length > MAX_IMAGES) fail(400, `Hoechstens ${MAX_IMAGES} Bilder pro Beitrag.`);
     const images = raw.map((x) => cleanImage(x, storage));
     const caption = str(body.caption || '', { max: CAPTION_MAX, field: 'Beschreibung' });
-    let unveil = null;
-    if (body.unveil && body.unveil.mode) {
-      const mode = oneOf(body.unveil.mode, ['likes', 'time'], null);
-      if (!mode) fail(400, 'Unbekannter Enthuellungs-Modus.');
-      if (mode === 'likes') {
-        const goal = parseInt(body.unveil.goal, 10);
-        if (!Number.isFinite(goal) || goal < 5 || goal > 100000) fail(400, 'Das Herz-Ziel muss zwischen 5 und 100.000 liegen.');
-        unveil = { mode, goal, unlocked: false };
-      } else {
-        const at = Date.parse(body.unveil.at);
-        if (!Number.isFinite(at) || at < Date.now() + 5 * 60000) fail(400, 'Die Enthuellung muss mindestens 5 Minuten in der Zukunft liegen.');
-        if (at > Date.now() + 30 * 86400000) fail(400, 'Die Enthuellung darf hoechstens 30 Tage entfernt sein.');
-        unveil = { mode, at: new Date(at).toISOString(), unlocked: false };
-      }
+    let relay = null, root = null;
+    if (body.relayOf) {
+      const entries = await relayEntries(db, String(body.relayOf));
+      root = entries[0] || null;
+      const firstAuthor = root ? await db.collection('users').findOne({ _id: root.authorId }) : null;
+      if (!root || !firstAuthor || root.visibility !== 'public' || !(await makeGate(db, user, new Map([[firstAuthor._id, firstAuthor]]))(root))) fail(404, 'Diese Staffel gibt es nicht (mehr).');
+      if ((firstAuthor.gender || null) !== user.gender) fail(403, user.gender === 'female' ? 'Diese Staffel ist nur fuer Maenner.' : 'Diese Staffel ist nur fuer verifizierte Frauen.');
+      if (entries.some((e) => e.authorId === user._id)) fail(409, 'Du bist in dieser Staffel schon dabei.');
+      if (entries.length >= 500) fail(400, 'Diese Staffel ist voll.');
+      relay = { rootId: root._id, title: root.relay.title, seq: Math.max(...entries.map((e) => e.relay.seq)) + 1 };
+    } else if (body.relay && body.relay.title !== undefined) {
+      const title = str(body.relay.title, { max: RELAY_TITLE_MAX, field: 'Staffel-Titel' }).trim();
+      if (title.length < 3) fail(400, 'Der Staffel-Titel braucht mindestens 3 Zeichen.');
+      relay = { rootId: null, title, seq: 1 };
     }
     const doc = {
       _id: newId(), authorId: user._id, caption, tags: parseTags(caption), images,
       womenOnly: user.gender === 'female', commentsEnabled: bool(body.commentsEnabled, true), visibility: 'public',
-      likes: 0, commentsMen: 0, commentsWomen: 0, reposts: 0, shares: 0, createdAt: now(), ...(unveil ? { unveil } : {})
+      likes: 0, commentsMen: 0, commentsWomen: 0, reposts: 0, shares: 0, createdAt: now(), ...(relay ? { relay, relayLastAt: now() } : {})
     };
+    if (relay && !relay.rootId) { doc.relay.rootId = doc._id; doc.relayHead = true; }
     await db.collection('pictures').insertOne(doc);
-    return { picture: await pictureOut(db, doc, user, user, { liked: false, saved: false, reposted: false }) };
+    if (root) await afterRelayJoin(db, user, doc, root);
+    const out = await pictureOut(db, doc, user, user, { liked: false, saved: false, reposted: false });
+    if (out.relay) out.relay.count = relay.seq === 1 ? 1 : (await relayCounts(db, [relay.rootId])).get(relay.rootId) || 1;
+    return { picture: out };
   }, { auth: true });
 
   // Bearbeiten (nur Beschreibung, Kommentare, Archivieren)
@@ -387,16 +444,11 @@ export function registerPictureRoutes(r) {
     const had = await db.collection('pic_likes').findOne({ _id: key });
     let cur = p;
     if (want && !had) {
-      if (isLocked(p) && p.authorId === user._id) fail(400, 'Bei einer Enthuellung kannst du dein eigenes Bild nicht liken.');
       try { await db.collection('pic_likes').insertOne({ _id: key, userId: user._id, pictureId: p._id, createdAt: now() }); } catch { /* doppelter Klick */ return finishLike(ctx, p, true); }
       await db.collection('pictures').updateOne({ _id: p._id }, { $inc: { likes: 1 } });
       cur = await db.collection('pictures').findOne({ _id: p._id });
       const recent = await db.collection('notifications').findOne({ userId: p.authorId, type: 'pic-like', actorId: user._id, 'data.pictureId': p._id });
       if (!recent) await notify(db, p.authorId, 'pic-like', user, { pictureId: p._id, link: '#/picture/' + p._id, title: (p.caption || '').slice(0, 80) }).catch(() => {});
-      if (isLocked(cur) && cur.unveil.mode === 'likes' && (cur.likes || 0) >= cur.unveil.goal) {
-        await unlock(db, cur, user);
-        cur = await db.collection('pictures').findOne({ _id: p._id });
-      }
     } else if (!want && had) {
       await db.collection('pic_likes').deleteOne({ _id: key });
       await db.collection('pictures').updateOne({ _id: p._id }, { $inc: { likes: -1 } });
@@ -559,6 +611,11 @@ export function registerPictureRoutes(r) {
 
 export async function removePicture(ctx, p) {
   const { db, storage } = ctx;
+  if (p.relayHead) {
+    const rest = (await relayEntries(db, p.relay.rootId)).filter((e) => e._id !== p._id);
+    if (rest.length) await db.collection('pictures').updateOne({ _id: rest[0]._id }, { $set: { relayHead: true, relayLastAt: now() } });
+    else await db.collection('pic_batons').deleteMany({ rootId: p.relay.rootId });
+  }
   for (const im of p.images || []) { try { await storage.destroy(im.publicId, im.resourceType || 'image'); } catch { /* egal */ } }
   await Promise.all([
     db.collection('pictures').deleteOne({ _id: p._id }),
