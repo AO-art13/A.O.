@@ -135,7 +135,7 @@ export function registerLiveRoutes(r) {
       id: newId(), hostId: user._id, hostName: user.name || user.username || '?', hostUsername: user.username || '', hostAvatar: user.avatarUrl || '',
       gender: user.gender, audience, title, mime, kind, source: body.source === 'screen' ? 'screen' : 'camera',
       startedAt: Date.now(), lastFromHost: Date.now(), seq: 0, segs: [], init: null, pending: null,
-      viewers: new Map(), peak: 0, hearts: 0, chat: [], chatSeq: 0, ev: [], evSeq: 0, banned: new Set(), thumb: '', ended: false,
+      viewers: new Map(), peak: 0, hearts: 0, likers: new Set(), chat: [], chatSeq: 0, ev: [], evSeq: 0, banned: new Set(), thumb: '', ended: false,
       lastChatAt: new Map()
     };
     streams.set(s.id, s);
@@ -187,7 +187,7 @@ export function registerLiveRoutes(r) {
     const first = s.segs.length ? s.segs[0].seq : s.seq + 1;
     return {
       audience: s.audience, ended: s.ended, endReason: s.endReason || '', title: s.title, mime: s.mime, ready: !!s.init, latest: s.seq, first,
-      viewers: n, peak: s.peak, hearts: s.hearts, startedAt: new Date(s.startedAt).toISOString(),
+      viewers: n, peak: s.peak, hearts: s.hearts, liked: s.likers.has(user._id), startedAt: new Date(s.startedAt).toISOString(),
       chat: s.chat.filter((m) => m.n > after && chatVisible(user, s, m)), chatSeq: s.chatSeq,
       events: s.ev.filter((e) => e.n > evAfter && chatVisible(user, s, e)).map(({ n, type, id, text, silent }) => ({ n, type, id, text, silent })), evSeq: s.evSeq,
       host: { id: s.hostId, name: s.hostName, username: s.hostUsername, avatarUrl: s.hostAvatar }, canEnd: canEnd(user, s), mine: host
@@ -231,8 +231,11 @@ export function registerLiveRoutes(r) {
     const s = get({ user, params });
     if (s.ended) fail(410, 'Die Übertragung ist beendet.');
     rateLimit('live-heart:' + user._id, 60, 30 * 1000);
-    s.hearts += Math.max(1, Math.min(5, Number(body.n) || 1));
-    return { hearts: s.hearts };
+    // Pro Person und Stream genau ein Like
+    if (s.likers.has(user._id)) return { hearts: s.hearts, liked: true, already: true };
+    s.likers.add(user._id);
+    s.hearts += 1;
+    return { hearts: s.hearts, liked: true };
   }, { auth: true });
 
   // Sender: Person ausschliessen und ihre Nachrichten entfernen
