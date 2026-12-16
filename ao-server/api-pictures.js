@@ -309,7 +309,8 @@ export function registerPictureRoutes(r) {
     return {
       relay: {
         rootId: head.relay.rootId, title: head.relay.title, count: visible.length, starter: userCard(starter), people: people.slice(0, 14),
-        womenOnly: !!head.womenOnly, joined, canJoin: head.visibility === 'public' && sameGender && !joined,
+        womenOnly: !!head.womenOnly, joined, canJoin: head.visibility === 'public' && (sameGender || (!!baton && !!baton.byStaff && !!user.gender && (user.gender !== 'female' || !!user.womenVerified))) && !joined,
+        canBaton: joined || isStaff(user),
         baton: from ? { from: userCard(from), at: baton.createdAt } : null
       },
       entries: shown
@@ -322,7 +323,8 @@ export function registerPictureRoutes(r) {
     rateLimit('pic-baton:' + user._id, 20, 3600000);
     const entries = await relayEntries(db, ctx.params.rootId);
     if (!entries.length) fail(404, 'Diese Staffel gibt es nicht (mehr).');
-    if (!entries.some((e) => e.authorId === user._id)) fail(403, 'Du kannst den Staffelstab erst weitergeben, nachdem du mitgemacht hast.');
+    const staff = isStaff(user);
+    if (!staff && !entries.some((e) => e.authorId === user._id)) fail(403, 'Du kannst den Staffelstab erst weitergeben, nachdem du mitgemacht hast.');
     const head = entries[0];
     const names = [...new Set((Array.isArray(body.usernames) ? body.usernames : []).map((x) => String(x).trim().replace(/^@/, '').toLowerCase()).filter(Boolean))].slice(0, 5);
     if (!names.length) fail(400, 'Bitte gib mindestens einen Namen an.');
@@ -333,12 +335,14 @@ export function registerPictureRoutes(r) {
       if (!t || t.suspended) { no('Nicht gefunden'); continue; }
       if (t._id === user._id) { no('Das bist du'); continue; }
       if ((t.blockedIds || []).includes(user._id) || (user.blockedIds || []).includes(t._id)) { no('Nicht moeglich'); continue; }
-      if ((t.gender || null) !== (head.womenOnly ? 'female' : 'male') || (t.gender === 'female' && !t.womenVerified)) { no(head.womenOnly ? 'Nur verifizierte Frauen' : 'Nur Maenner'); continue; }
+      if (!t.gender || (t.gender === 'female' && !t.womenVerified)) { no(t.gender ? 'Frau nicht verifiziert' : 'Kein Geschlecht im Profil'); continue; }
+      if (staff && head.womenOnly && t.gender !== 'female') { no('Frauen-Staffel: nur verifizierte Frauen'); continue; }
+      if (!staff && (t.gender || null) !== (head.womenOnly ? 'female' : 'male')) { no(head.womenOnly ? 'Nur verifizierte Frauen' : 'Nur Maenner'); continue; }
       if (entries.some((e) => e.authorId === t._id)) { no('Schon dabei'); continue; }
       const key = batonKey(head.relay.rootId, t._id);
       if (await db.collection('pic_batons').findOne({ _id: key, done: false })) { no('Hat den Staffelstab schon'); continue; }
       await db.collection('pic_batons').deleteOne({ _id: key }).catch(() => {});
-      await db.collection('pic_batons').insertOne({ _id: key, rootId: head.relay.rootId, fromId: user._id, toId: t._id, done: false, createdAt: now() });
+      await db.collection('pic_batons').insertOne({ _id: key, rootId: head.relay.rootId, fromId: user._id, toId: t._id, done: false, byStaff: staff, createdAt: now() });
       await notify(db, t._id, 'pic-baton', user, { rootId: head.relay.rootId, title: head.relay.title, link: relayLink(head.relay.rootId) }).catch(() => {});
       results.push({ username: t.username, name: t.name, ok: true });
     }
@@ -386,7 +390,8 @@ export function registerPictureRoutes(r) {
       root = entries[0] || null;
       const firstAuthor = root ? await db.collection('users').findOne({ _id: root.authorId }) : null;
       if (!root || !firstAuthor || root.visibility !== 'public' || !(await makeGate(db, user, new Map([[firstAuthor._id, firstAuthor]]))(root))) fail(404, 'Diese Staffel gibt es nicht (mehr).');
-      if ((firstAuthor.gender || null) !== user.gender) fail(403, user.gender === 'female' ? 'Diese Staffel ist nur fuer Maenner.' : 'Diese Staffel ist nur fuer verifizierte Frauen.');
+      const staffBaton = await db.collection('pic_batons').findOne({ _id: batonKey(root.relay.rootId, user._id), done: false, byStaff: true });
+      if ((firstAuthor.gender || null) !== user.gender && !staffBaton) fail(403, user.gender === 'female' ? 'Diese Staffel ist nur fuer Maenner.' : 'Diese Staffel ist nur fuer verifizierte Frauen.');
       if (entries.some((e) => e.authorId === user._id)) fail(409, 'Du bist in dieser Staffel schon dabei.');
       if (entries.length >= 500) fail(400, 'Diese Staffel ist voll.');
       relay = { rootId: root._id, title: root.relay.title, seq: Math.max(...entries.map((e) => e.relay.seq)) + 1 };
