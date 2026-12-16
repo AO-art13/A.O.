@@ -50,6 +50,7 @@ export function videoOut(v, author, extra = {}) {
     likes: v.likes || 0,
     dislikes: v.dislikes || 0,
     comments: v.commentsCount || 0,
+    reposts: Math.max(0, v.reposts || 0),
     commentsEnabled: v.commentsEnabled !== false,
     underReview: !!v.underReview,
     allowDownload: v.allowDownload !== false,
@@ -64,16 +65,18 @@ export function videoOut(v, author, extra = {}) {
 
 async function withAuthors(db, list, viewer) {
   const map = await loadUsersMap(db, list.map((v) => v.authorId));
-  let reactions = new Map();
+  let reactions = new Map(); let myReposts = new Set();
   if (viewer && list.length) {
     const rows = await db.collection('reactions').find({ userId: viewer._id, videoId: { $in: list.map((v) => v._id) } }).toArray();
     reactions = new Map(rows.map((r) => [r.videoId, r.value]));
+    const rp = await db.collection('reposts').find({ userId: viewer._id, videoId: { $in: list.map((v) => v._id) } }).toArray();
+    myReposts = new Set(rp.map((r) => r.videoId));
   }
   return list
     .filter((v) => map.has(v.authorId))
     .filter((v) => !viewer || isStaff(viewer) || !(map.get(v.authorId).blockedIds || []).includes(viewer._id))
     .filter((v) => !viewer || isStaff(viewer) || !(viewer.blockedIds || []).includes(v.authorId))
-    .map((v) => videoOut(v, map.get(v.authorId), viewer ? { myReaction: reactions.get(v._id) || 0 } : {}));
+    .map((v) => videoOut(v, map.get(v.authorId), viewer ? { myReaction: reactions.get(v._id) || 0, myRepost: myReposts.has(v._id) } : {}));
 }
 
 async function loadVideo(ctx, { mustOwn = false } = {}) {
