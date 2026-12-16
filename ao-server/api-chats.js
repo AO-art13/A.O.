@@ -371,6 +371,7 @@ export function registerChatRoutes(r) {
   // Alle Chats des Nutzers (Gruppen + PN)
   r.get('/api/chats', async (ctx) => {
     const { db, user } = ctx;
+    markDelivered(db, user._id);
     const memberships = await db.collection('memberships').find({ userId: user._id, hidden: { $ne: true } }).toArray();
     if (!memberships.length) return { chats: [] };
     const chats = (await db.collection('chats').find({ _id: { $in: memberships.map((m) => m.chatId) } }).toArray()).filter((c) => c.type !== 'group' || genderMatches(user, c) || memberships.some((mm) => mm.chatId === c._id && mm.ownerAdded));
@@ -386,6 +387,7 @@ export function registerChatRoutes(r) {
   // Ungelesene Nachrichten gesamt (fuer das Abzeichen in der Navigation)
   r.get('/api/chats/unread', async (ctx) => {
     const { db, user } = ctx;
+    markDelivered(db, user._id);
     const memberships = await db.collection('memberships').find({ userId: user._id, hidden: { $ne: true }, muted: { $ne: true } }).toArray();
     let total = 0;
     for (const m of memberships) {
@@ -715,7 +717,7 @@ export function registerChatRoutes(r) {
       const pm = await db.collection('messages').findOne({ _id: pinned.messageId });
       if (!pm || pm.deletedForAll) pinned = null;
     }
-    const readState = chat.type === 'dm' ? { otherLastReadAt: await dmReadState(db, chat, user) } : null;
+    const readState = chat.type === 'dm' ? { otherLastReadAt: await dmReadState(db, chat, user), otherDeliveredAt: await dmDelivered(db, chat, user) } : null;
     return {
       chat: {
         ...summary,
@@ -820,6 +822,7 @@ export function registerChatRoutes(r) {
 
   r.get('/api/chats/:id/messages', async (ctx) => {
     const { db, user, params, query } = ctx;
+    markDelivered(db, user._id);
     const chat = await getChat(db, params.id);
     const m = await getMembership(db, chat._id, user._id);
     const limit = intParam(query.limit, { min: 1, max: 100, fallback: 50 });
@@ -841,7 +844,7 @@ export function registerChatRoutes(r) {
     const cursor = list.reduce((max, x) => (x.updatedAt > max ? x.updatedAt : max), String(query.since || ''));
     const tm = typingBy.get(chat._id); const typing = [];
     if (tm) for (const [uid, v] of tm) { if (Date.now() - v.at > 5000) tm.delete(uid); else if (uid !== user._id && !blocked.has(uid)) typing.push(v.name); }
-    return { messages, cursor, hasMore: !query.since && list.length === limit, otherLastReadAt: await dmReadState(db, chat, user), typing };
+    return { messages, cursor, hasMore: !query.since && list.length === limit, otherLastReadAt: await dmReadState(db, chat, user), otherDeliveredAt: await dmDelivered(db, chat, user), typing };
   }, { auth: true });
 
   // Nachricht senden (Text, Antwort oder Umfrage)
@@ -1014,6 +1017,22 @@ export function registerChatRoutes(r) {
     await systemMessage(db, chat, `${user.name} hat ${removed ? removed.name : 'ein Mitglied'} aus der Gruppe entfernt.`);
     return { ok: true };
   }, { auth: true });
+}
+
+// Zugestellt: sobald die App des Empfaengers Chats abruft, gilt alles bis dahin als zugestellt (graue Doppelhaken)
+const deliveredAt = new Map();
+export async function markDelivered(db, userId) {
+  const last = deliveredAt.get(userId) || 0;
+  if (Date.now() - last < 2000) return;
+  deliveredAt.set(userId, Date.now());
+  if (deliveredAt.size > 5000) deliveredAt.clear();
+  await db.collection('memberships').updateMany({ userId }, { $set: { deliveredAt: now() } }).catch(() => {});
+}
+async function dmDelivered(db, chat, viewer) {
+  if (chat.type !== 'dm') return null;
+  const otherId = chat.memberIds.find((id) => id !== viewer._id);
+  const m = await db.collection('memberships').findOne({ chatId: chat._id, userId: otherId });
+  return m ? (m.deliveredAt || m.lastReadAt || null) : null;
 }
 
 // Lesebestaetigung im Privatchat – nur wenn beide sie eingeschaltet haben
