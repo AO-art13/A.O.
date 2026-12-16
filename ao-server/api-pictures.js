@@ -109,6 +109,8 @@ async function pictureOut(db, p, author, viewer, extra = {}) {
     shares: p.shares || 0,
     womenOnly: !!womenSection,
     commentsEnabled: p.commentsEnabled !== false,
+    downloadEnabled: p.downloadEnabled !== false,
+    canDownload: mine || (p.downloadEnabled !== false && !womenSection),
     visibility: p.visibility,
     underReview: !!p.underReview,
     createdAt: p.createdAt,
@@ -402,7 +404,7 @@ export function registerPictureRoutes(r) {
     }
     const doc = {
       _id: newId(), authorId: user._id, caption, tags: parseTags(caption), images,
-      womenOnly: user.gender === 'female', commentsEnabled: bool(body.commentsEnabled, true), visibility: 'public',
+      womenOnly: user.gender === 'female', commentsEnabled: bool(body.commentsEnabled, true), downloadEnabled: bool(body.downloadEnabled, true), visibility: 'public',
       likes: 0, commentsMen: 0, commentsWomen: 0, reposts: 0, shares: 0, createdAt: now(), ...(relay ? { relay, relayLastAt: now() } : {})
     };
     if (relay && !relay.rootId) { doc.relay.rootId = doc._id; doc.relayHead = true; }
@@ -421,6 +423,7 @@ export function registerPictureRoutes(r) {
     const set = {};
     if (body.caption !== undefined) { set.caption = str(body.caption, { max: CAPTION_MAX, field: 'Beschreibung' }); set.tags = parseTags(set.caption); }
     if (body.commentsEnabled !== undefined) set.commentsEnabled = bool(body.commentsEnabled, true);
+    if (body.downloadEnabled !== undefined) set.downloadEnabled = bool(body.downloadEnabled, true);
     if (body.visibility !== undefined) {
       if (p.underReview) fail(403, 'Dieses Bild wird gerade geprueft.');
       set.visibility = oneOf(body.visibility, ['public', 'private'], p.visibility);
