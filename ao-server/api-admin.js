@@ -6,6 +6,7 @@
 // ─────────────────────────────────────────────────────────────
 import { restrictionOf, systemMessage } from './api-chats.js';
 import zlib from 'zlib';
+import { removePicture, purgeUserPictures } from './api-pictures.js';
 import { now, newId, fail, str, bool, intParam } from './core.js';
 import { corsHeaders } from './core.js';
 import { streamBackup } from './backup.js';
@@ -38,6 +39,7 @@ async function purgeUser(ctx, userId) {
     try { await storage.destroy(v.mediaPublicId, v.resourceType); if (v.thumbnailPublicId) await storage.destroy(v.thumbnailPublicId, 'image'); } catch {}
   }
   const ids = videos.map((v) => v._id);
+  await purgeUserPictures(db, storage, userId).catch(() => {});
   const follows = await db.collection('follows').find({ $or: [{ followerId: userId }, { followingId: userId }] }).toArray();
   for (const f of follows) {
     if (f.followerId === userId) await db.collection('users').updateOne({ _id: f.followingId }, { $inc: { followersCount: -1 } });
@@ -162,6 +164,8 @@ export function registerAdminRoutes(r) {
       let target = null;
       if (g.type === 'video') { const v = await db.collection('videos').findOne({ _id: g.targetId }); if (v) { const a = await db.collection('users').findOne({ _id: v.authorId }); target = { title: v.title, kind: v.kind, visibility: v.visibility, underReview: !!v.underReview, mediaUrl: v.mediaUrl, thumbnailUrl: v.thumbnailUrl, author: userCard(a) }; } }
       if (g.type === 'comment') { const c = await db.collection('comments').findOne({ _id: g.targetId }); if (c) { const a = await db.collection('users').findOne({ _id: c.userId }); target = { text: c.text, voice: c.voice ? { url: c.voice.url, duration: c.voice.duration } : null, author: userCard(a) }; } }
+      if (g.type === 'picture') { const v = await db.collection('pictures').findOne({ _id: g.targetId }); if (v) { const a = await db.collection('users').findOne({ _id: v.authorId }); const im = (v.images || [])[0] || {}; target = { title: (v.caption || 'Bild').slice(0, 80), kind: 'Pictures' + (v.womenOnly ? ' (nur Frauen)' : ''), visibility: v.visibility, underReview: !!v.underReview, mediaUrl: im.url, thumbnailUrl: im.url, author: userCard(a) }; } }
+      if (g.type === 'piccomment') { const c = await db.collection('pic_comments').findOne({ _id: g.targetId }); if (c) { const a = await db.collection('users').findOne({ _id: c.userId }); target = { text: c.text, author: userCard(a) }; } }
       if (g.type === 'user') { const u = await db.collection('users').findOne({ _id: g.targetId }); if (u) target = { author: userCard(u), suspended: !!u.suspended }; }
       if (g.type === 'group') { const c = await db.collection('chats').findOne({ _id: g.targetId }); if (c) { const a = c.ownerId ? await db.collection('users').findOne({ _id: c.ownerId }) : null; target = { title: c.name, text: c.description || '', author: a ? userCard(a) : null }; } }
       items.push({ type: g.type, targetId: g.targetId, count: g.reporters.size, reasons: g.reasons, notes: g.notes, latestAt: g.latestAt, target });
@@ -175,7 +179,21 @@ export function registerAdminRoutes(r) {
     const me = staff(ctx); const { db, body } = ctx;
     const type = String(body.type || ''), targetId = String(body.targetId || '');
     const action = body.action === 'remove' ? 'remove' : 'dismiss';
-    if (!['video', 'comment', 'user', 'group'].includes(type)) fail(400, 'Unbekannte Meldungsart.');
+    if (!['video', 'comment', 'user', 'group', 'picture', 'piccomment'].includes(type)) fail(400, 'Unbekannte Meldungsart.');
+    if (type === 'picture') {
+      const v = await db.collection('pictures').findOne({ _id: targetId });
+      if (v && action === 'dismiss' && v.underReview) await db.collection('pictures').updateOne({ _id: v._id }, { $set: { underReview: false, visibility: v.prevVisibility || 'public' }, $unset: { prevVisibility: '', reviewAt: '' } });
+      if (v && action === 'remove') await removePicture(ctx, v);
+    }
+    if (type === 'piccomment' && action === 'remove') {
+      const c = await db.collection('pic_comments').findOne({ _id: targetId });
+      if (c) {
+        const kids = c.parentId ? 0 : await db.collection('pic_comments').countDocuments({ parentId: c._id });
+        if (kids) await db.collection('pic_comments').deleteMany({ parentId: c._id });
+        await db.collection('pic_comments').deleteOne({ _id: c._id });
+        await db.collection('pictures').updateOne({ _id: c.pictureId }, { $inc: { [c.section === 'women' ? 'commentsWomen' : 'commentsMen']: -(1 + kids) } });
+      }
+    }
     if (type === 'video') {
       const v = await db.collection('videos').findOne({ _id: targetId });
       if (v && action === 'dismiss' && v.underReview) await db.collection('videos').updateOne({ _id: v._id }, { $set: { underReview: false, visibility: v.prevVisibility || 'public' }, $unset: { prevVisibility: '', reviewAt: '' } });

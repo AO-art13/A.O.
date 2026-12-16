@@ -2,6 +2,7 @@
 //  Profile, Einstellungen, Folgen, Blockieren, Benachrichtigungen,
 //  Datenexport und Konto loeschen
 // ─────────────────────────────────────────────────────────────
+import { purgeUserPictures } from './api-pictures.js';
 import { purgeJobData } from './api-jobs.js';
 import { isOwner, isMod } from './api-admin.js';
 import { now, newId, fail, str, rateLimit, intParam } from './core.js';
@@ -393,6 +394,7 @@ export function registerUserRoutes(r) {
       if (v.thumbnailPublicId) await storage.destroy(v.thumbnailPublicId, 'image');
     }
     const videoIds = videos.map((v) => v._id);
+    await purgeUserPictures(db, storage, user._id).catch(() => {});
     if (user.avatarPublicId) await storage.destroy(user.avatarPublicId, 'image');
     if (user.bannerPublicId) await storage.destroy(user.bannerPublicId, 'image');
 

@@ -31,6 +31,7 @@ import { registerReportRoutes } from './api-reports.js';
 import { registerVerifyRoutes } from './api-verify.js';
 import { registerSocialRoutes } from './api-social.js';
 import { registerPushRoutes } from './api-push.js';
+import { registerPictureRoutes } from './api-pictures.js';
 import { registerCommunityRoutes, ensureChallengeGroups } from './api-community.js';
 import { mailEnabled, debugOutbox } from './mailer.js';
 
@@ -73,7 +74,9 @@ async function createIndexes(db) {
     ['follows', { followerId: 1 }], ['follows', { followingId: 1 }], ['blocks', { blockerId: 1 }],
     ['memberships', { userId: 1 }], ['memberships', { chatId: 1 }], ['chats', { dmKey: 1 }], ['chats', { type: 1, isPublic: 1 }],
     ['messages', { chatId: 1, createdAt: -1 }], ['messages', { chatId: 1, updatedAt: 1 }],
-    ['notifications', { userId: 1, createdAt: -1 }]
+    ['notifications', { userId: 1, createdAt: -1 }],
+    ['pictures', { visibility: 1, createdAt: -1 }], ['pictures', { authorId: 1, createdAt: -1 }], ['pictures', { tags: 1 }],
+    ['pic_comments', { pictureId: 1, section: 1, createdAt: -1 }], ['pic_likes', { pictureId: 1 }], ['pic_reposts', { userId: 1, createdAt: -1 }], ['pic_saves', { userId: 1, createdAt: -1 }]
   ];
   for (const [col, spec] of idx) {
     try { await db.collection(col).createIndex(spec); } catch (e) { console.warn('Index', col, e.message); }
@@ -126,6 +129,7 @@ async function main() {
   registerVerifyRoutes(router);
   registerSocialRoutes(router);
   registerPushRoutes(router);
+  registerPictureRoutes(router);
   registerCommunityRoutes(router);
 
   const lastSeenWrites = new Map();
