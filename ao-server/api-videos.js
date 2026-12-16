@@ -173,6 +173,45 @@ export function registerVideoRoutes(r) {
     return { videos: await withAuthors(db, list, user) };
   });
 
+  // Startseite: 3 Pro-Clips, die zum zuletzt angesehenen Video passen
+  r.get('/api/videos/pro-picks', async (ctx) => {
+    const { db, user } = ctx;
+    const pool = await db.collection('videos').find({ visibility: 'public', format: 'short', kind: 'video' }).sort({ createdAt: -1 }).limit(300).toArray();
+    let basis = null; let watched = new Set();
+    if (user) {
+      const rows = await db.collection('views').find({ userId: user._id }).sort({ lastAt: -1 }).limit(60).toArray();
+      watched = new Set(rows.map((x) => x.videoId));
+      for (const row of rows) { basis = await db.collection('videos').findOne({ _id: row.videoId }); if (basis) break; }
+    }
+    const tags = new Set(((basis && basis.tags) || []).map((x) => String(x).toLowerCase()));
+    const words = new Set(basis ? String(basis.title || '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 3) : []);
+    const score = (v) => {
+      let sc = 0;
+      if (basis) {
+        if (v.category && v.category === basis.category) sc += 3;
+        if (v.authorId === basis.authorId) sc += 2.5;
+        (v.tags || []).forEach((x) => { if (tags.has(String(x).toLowerCase())) sc += 2; });
+        String(v.title || '').toLowerCase().split(/[^\p{L}\p{N}]+/u).forEach((w) => { if (words.has(w)) sc += 1; });
+        if (v.language && basis.language && v.language === basis.language) sc += 0.5;
+      }
+      const age = (Date.now() - Date.parse(v.createdAt || 0)) / 86400000;
+      sc += Math.log10(1 + (v.views || 0)) * 0.6 + Math.max(0, 1 - age / 30) * 0.8;
+      if (watched.has(v._id)) sc -= 4;
+      return sc;
+    };
+    const cands = pool.filter((v) => !basis || v._id !== basis._id).map((v) => ({ v, sc: score(v) })).sort((a, b) => b.sc - a.sc);
+    const picked = [];
+    const perAuthor = new Map();
+    for (const c of cands) {                       // hoechstens 2 Clips derselben Person
+      if ((perAuthor.get(c.v.authorId) || 0) >= 2) continue;
+      perAuthor.set(c.v.authorId, (perAuthor.get(c.v.authorId) || 0) + 1);
+      picked.push(c.v);
+      if (picked.length >= 12) break;
+    }
+    const shown = (await withAuthors(db, picked, user)).slice(0, 3);
+    return { videos: shown, basis: basis ? { id: basis._id, title: basis.title } : null };
+  });
+
   // Studio: alle eigenen Beitraege inkl. privater
   r.get('/api/studio/videos', async (ctx) => {
     const list = await ctx.db.collection('videos').find({ authorId: ctx.user._id }).sort({ createdAt: -1 }).limit(500).toArray();
