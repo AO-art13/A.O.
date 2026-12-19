@@ -3,7 +3,7 @@
 // ─────────────────────────────────────────────────────────────
 import crypto from 'crypto';
 import { now, newId, fail, signJwt, hashPassword, checkPassword, str, rateLimit } from './core.js';
-import { verifyGoogleIdToken } from './google.js';
+import { verifyGoogleIdToken, verifyFirebasePhoneToken } from './google.js';
 import { defaultSettings, privateUser, uniqueUsername, MIN_AGE, PARENT_AGE, parseBirthDate } from './model.js';
 import { syncMainGroup } from './maingroups.js';
 import { smsMode, normalizePhone, sendCode, checkCode } from './sms.js';
@@ -281,7 +281,7 @@ export function registerAuthRoutes(r) {
   // Telefonnummer bestaetigen (Pflicht fuer jedes Konto, sobald ein SMS-Anbieter eingerichtet ist)
   r.post('/api/auth/phone/send', async (ctx) => {
     const { db, user, body } = ctx;
-    if (smsMode() === 'off') fail(503, 'Die Telefon-Bestätigung ist noch nicht eingerichtet.');
+    if (smsMode() === 'off' || smsMode() === 'firebase') fail(503, 'Die Telefon-Bestätigung ist noch nicht eingerichtet.');
     if (user.phoneVerifiedAt) fail(400, 'Deine Nummer ist schon bestätigt.');
     const phone = normalizePhone(body.phone);
     if (!phone) fail(400, 'Bitte gib die Nummer mit Ländervorwahl ein, zum Beispiel +49 151 2345678.');
@@ -293,6 +293,20 @@ export function registerAuthRoutes(r) {
     if (last && last.sentAt && Date.now() - Date.parse(last.sentAt) < 30000) fail(429, 'Bitte warte kurz, bevor du einen neuen Code anforderst.');
     try { await sendCode(db, user._id, phone); } catch (e) { console.error('SMS-Versand fehlgeschlagen:', e.twilioStatus, e.twilioCode); fail(502, 'Die SMS konnte nicht gesendet werden. Prüfe die Nummer und versuche es erneut.'); }
     return { ok: true, resendAfter: 30 };
+  }, { auth: true });
+
+  // Firebase-Weg: Der Browser hat Code-Versand und Pruefung mit Firebase erledigt, hier wird nur das Token geprueft
+  r.post('/api/auth/phone/firebase', async (ctx) => {
+    const { db, user, body } = ctx;
+    if (smsMode() !== 'firebase') fail(503, 'Die Telefon-Bestätigung ist noch nicht eingerichtet.');
+    if (user.phoneVerifiedAt) fail(400, 'Deine Nummer ist schon bestätigt.');
+    rateLimit('phonefb:' + user._id, 15, 3600000);
+    const phone = await verifyFirebasePhoneToken(body.idToken, process.env.FIREBASE_PROJECT_ID);
+    const taken = await db.collection('users').findOne({ phone, phoneVerifiedAt: { $exists: true, $ne: null }, _id: { $ne: user._id } });
+    if (taken) fail(409, 'Diese Nummer ist schon bei einem anderen Konto bestätigt.');
+    const at = now();
+    await db.collection('users').updateOne({ _id: user._id }, { $set: { phone, phoneVerifiedAt: at, updatedAt: at } });
+    return { ok: true, user: privateUser({ ...user, phone, phoneVerifiedAt: at }) };
   }, { auth: true });
 
   r.post('/api/auth/phone/verify', async (ctx) => {

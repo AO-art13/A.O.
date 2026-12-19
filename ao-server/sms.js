@@ -1,14 +1,16 @@
 // ───────────────────────────────────────────────────────────
 //  Telefonnummer-Bestaetigung per SMS (Twilio Verify)
-//  Auf Render einzutragen: TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_VERIFY_SID
+//  Firebase (empfohlen, erste 10 SMS pro Tag gratis): FIREBASE_PROJECT_ID (oeffentlicher Wert, kein Geheimnis)
+//  Twilio: auf Render einzutragen: TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_VERIFY_SID
 //  Ohne diese Werte ist die Pflicht aus (Produktion) bzw. Entwicklungsmodus (SMS_DEV=1, Code im Log).
 // ───────────────────────────────────────────────────────────
 import crypto from 'crypto';
 
 const env = process.env;
 const twilioReady = () => !!(env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN && env.TWILIO_VERIFY_SID);
-/** 'twilio' = echte SMS, 'dev' = Code nur im Server-Log (SMS_DEV=1, nur zum Testen), 'off' = keine Pflicht */
+/** 'firebase' = Google Firebase Phone Auth (Code-Versand und Pruefung im Browser, Server prueft nur das Token), 'twilio' = echte SMS, 'dev' = Code nur im Server-Log (SMS_DEV=1, nur zum Testen), 'off' = keine Pflicht */
 export function smsMode() {
+  if (env.FIREBASE_PROJECT_ID) return 'firebase';
   if (twilioReady()) return 'twilio';
   if (env.SMS_DEV === '1') return 'dev';
   return 'off';

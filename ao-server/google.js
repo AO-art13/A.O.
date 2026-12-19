@@ -53,3 +53,36 @@ export async function verifyGoogleIdToken(idToken, clientId) {
     picture: payload.picture ? String(payload.picture) : ''
   };
 }
+
+// ── Firebase-Telefon-Login: ID-Token pruefen (Schluessel: securetoken@system.gserviceaccount.com) ──
+const FB_CERTS_URL = 'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
+let fbCache = { keys: [], expires: 0 };
+async function getFirebaseKeys() {
+  if (fbCache.expires > Date.now() && fbCache.keys.length) return fbCache.keys;
+  const res = await fetch(FB_CERTS_URL);
+  if (!res.ok) throw new HttpError(502, 'Firebase-Schluessel konnten nicht geladen werden.');
+  const json = await res.json();
+  const maxAge = /max-age=(\d+)/.exec(res.headers.get('cache-control') || '');
+  fbCache = { keys: json.keys || [], expires: Date.now() + (maxAge ? parseInt(maxAge[1], 10) * 1000 : 3600000) };
+  return fbCache.keys;
+}
+
+/** Prueft ein Firebase-ID-Token und gibt die bestaetigte Telefonnummer zurueck. */
+export async function verifyFirebasePhoneToken(idToken, projectId) {
+  const bad = () => new HttpError(401, 'Die Bestätigung ist ungültig oder abgelaufen. Bitte versuche es erneut.');
+  const parts = String(idToken || '').split('.');
+  if (parts.length !== 3) throw bad();
+  let header, payload;
+  try { header = JSON.parse(fromB64url(parts[0]).toString('utf8')); payload = JSON.parse(fromB64url(parts[1]).toString('utf8')); } catch { throw bad(); }
+  if (header.alg !== 'RS256') throw bad();
+  const jwk = (await getFirebaseKeys()).find((k) => k.kid === header.kid);
+  if (!jwk) throw bad();
+  const key = crypto.createPublicKey({ key: jwk, format: 'jwk' });
+  if (!crypto.verify('RSA-SHA256', Buffer.from(parts[0] + '.' + parts[1]), key, fromB64url(parts[2]))) throw bad();
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (payload.aud !== projectId || payload.iss !== 'https://securetoken.google.com/' + projectId) throw bad();
+  if (!payload.exp || payload.exp < nowSec - 30 || (payload.auth_time && payload.auth_time > nowSec + 60)) throw bad();
+  if (!payload.firebase || payload.firebase.sign_in_provider !== 'phone' || !payload.phone_number) throw bad();
+  if (payload.auth_time && nowSec - payload.auth_time > 600) throw bad();   // nur frische Bestaetigungen
+  return String(payload.phone_number);
+}

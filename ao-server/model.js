@@ -1,4 +1,4 @@
-import { phoneRequired, maskPhone } from './sms.js';
+import { phoneRequired, maskPhone, smsMode } from './sms.js';
 // ─────────────────────────────────────────────────────────────
 //  Datenmodell: Standard-Einstellungen, Ausgabeformate, Hilfen
 // ─────────────────────────────────────────────────────────────
@@ -136,6 +136,7 @@ export function privateUser(user) {
     phoneVerified: !!user.phoneVerifiedAt,
     phoneMasked: user.phoneVerifiedAt ? maskPhone(user.phone) : '',
     phoneRequired: phoneRequired() && !user.phoneVerifiedAt,
+    phoneMode: smsMode(),
     emailVerified: user.emailVerified !== false,
     emailPending: user.emailVerified === false && mailEnabled(),
     birthDate: user.birthDate || null,
