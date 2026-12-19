@@ -14,6 +14,9 @@ import { loadUsersMap, isFollowing, notify } from './api-users.js';
 import { isMainId } from './maingroups.js';
 import { pushToUser } from './api-push.js';
 
+/** Gesichter-Emojis sind im Chat gesperrt und werden entfernt. */
+const FACE_RE = /(?:[\u{1F600}-\u{1F644}\u{1F910}-\u{1F917}\u{1F920}-\u{1F925}\u{1F927}-\u{1F92F}\u{1F970}-\u{1F97A}\u{1F9D0}\u{1FAE0}-\u{1FAE8}\u{263A}\u{2639}\u{1F47F}\u{1F608}](?:\uFE0F|\p{Emoji_Modifier})*(?:\u200D[\u{1F300}-\u{1FAFF}\u{2640}\u{2642}]\uFE0F?)*)/gu;
+const stripFaces = (t) => String(t || '').replace(FACE_RE, '');
 const MAX_EXTRA_GROUPS = 5;          // neben der Hauptgruppe
 const CHAT_VOICE_MAX_SECONDS = 300;
 const EDIT_WINDOW_MS = 15 * 60 * 1000;
@@ -892,10 +895,10 @@ export function registerChatRoutes(r) {
       const dur = Number(body.media.duration);
       if (kind === 'audio' && !(dur > 0 && dur <= CHAT_VOICE_MAX_SECONDS + 1)) fail(400, 'Sprachnachrichten dauern hoechstens 5 Minuten.');
       msg.type = kind;
-      msg.text = str(body.text || '', { max: 2000, min: 0, field: 'Nachricht' });
+      msg.text = str(stripFaces(body.text || ''), { max: 2000, min: 0, field: 'Nachricht' });
       msg.media = { url: body.media.url, publicId: body.media.publicId, resourceType: kind === 'file' ? 'raw' : (body.media.resourceType || (kind === 'image' ? 'image' : 'video')), kind, name: kind === 'file' ? String(body.media.name || 'Datei').replace(/[\u0000-\u001f<>]/g, '').slice(0, 120) : undefined, size: kind === 'file' && Number(body.media.size) > 0 ? Math.round(Number(body.media.size)) : undefined, duration: Number.isFinite(dur) ? Math.round(dur * 10) / 10 : null };
     } else {
-      msg.text = str(body.text, { max: 2000, min: 1, field: 'Nachricht' });
+      msg.text = str(stripFaces(body.text).trim(), { max: 2000, min: 1, field: 'Nachricht' });
     }
     if (body.replyToId) {
       const orig = await db.collection('messages').findOne({ _id: String(body.replyToId), chatId: chat._id });
@@ -920,7 +923,7 @@ export function registerChatRoutes(r) {
     if (!msg || msg.deletedForAll) fail(404, 'Nachricht nicht gefunden.');
     if (msg.senderId !== user._id || msg.type !== 'text') fail(403, 'Du kannst nur deine eigenen Textnachrichten bearbeiten.');
     if (Date.now() - Date.parse(msg.createdAt) > EDIT_WINDOW_MS) fail(400, 'Nachrichten koennen nur innerhalb von 15 Minuten bearbeitet werden.');
-    const text = str(body.text, { max: 2000, min: 1, field: 'Nachricht' });
+    const text = str(stripFaces(body.text).trim(), { max: 2000, min: 1, field: 'Nachricht' });
     await db.collection('messages').updateOne({ _id: msg._id }, { $set: { text, editedAt: now(), updatedAt: now() } });
     await refreshLastMessage(db, msg.chatId);
     return { ok: true };
