@@ -5,8 +5,8 @@ import { escapeRegex, oneOf, bool, intParam } from './core.js';
 import { mailEnabled } from './mailer.js';
 
 export const CATEGORIES = ['Islam', 'Christentum', 'Judentum', 'Sport', 'Entertainment', 'Gaming', 'Kochen', 'Natur',
-  'Nasheed', 'Technik', 'Reisen', 'Tiere', 'Fitness', 'News', 'Kunst', 'Community', 'Sudan', 'Hilfsprojekte',
-  'Podcast', 'Gesundheit', 'Hautpflege', 'Haarpflege'];
+  'Nasheed', 'Technik', 'Reisen', 'Tiere', 'Fitness', 'News', 'Kunst', 'Community',
+  'Podcast'];
 
 export const ONLINE_WINDOW_MS = 2 * 60 * 1000;
 
