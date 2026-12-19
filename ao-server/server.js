@@ -16,6 +16,7 @@ import { Router, HttpError, sendJson, sendCorsPreflight, corsHeaders, readJson, 
 import { MemoryDb } from './memdb.js';
 import { createStorage } from './storage.js';
 import { registerAuthRoutes } from './api-auth.js';
+import { phoneRequired } from './sms.js';
 import { registerUserRoutes } from './api-users.js';
 import { registerVideoRoutes } from './api-videos.js';
 import { registerChatRoutes, ensureSystemGroups } from './api-chats.js';
@@ -42,7 +43,7 @@ const MONGO_URI = env.MONGO_URI || env.MONGODB_URI || env.MONGO_URL || env.MONGO
 
 // Aktionen, die auch ohne bestaetigte E-Mail-Adresse erlaubt sind
 const UNVERIFIED_OK = [
-  /^\/api\/auth\//, /^\/api\/users\/me(\/settings|\/birthdate)?\/?$/, /^\/api\/notifications\/read\/?$/,
+  /^\/api\/auth\//, /^\/api\/users\/me(\/settings|\/birthdate|\/rules)?\/?$/, /^\/api\/notifications\/read\/?$/,
   /^\/api\/videos\/[^/]+\/(view|ad-view)\/?$/, /^\/api\/chats\/[^/]+\/state\/?$/, /^\/api\/reports\/?$/, /^\/api\/errors\/?$/, /^\/api\/me\/history\/?$/
 ];
 
@@ -67,7 +68,7 @@ async function connectDatabase() {
 
 async function createIndexes(db) {
   const idx = [
-    ['mail_tokens', { userId: 1 }], ['users', { usernameLower: 1 }], ['users', { emailLower: 1 }], ['users', { googleSub: 1 }],
+    ['mail_tokens', { userId: 1 }], ['users', { usernameLower: 1 }], ['users', { emailLower: 1 }], ['users', { googleSub: 1 }], ['users', { phone: 1 }],
     ['sessions', { userId: 1 }], ['products', { active: 1, createdAt: -1 }], ['reports', { status: 1, type: 1, targetId: 1 }], ['orders', { userId: 1, createdAt: -1 }], ['orders', { status: 1, expiresAt: 1 }],
     ['videos', { visibility: 1, createdAt: -1 }], ['videos', { authorId: 1, createdAt: -1 }], ['videos', { kind: 1, views: -1 }],
     ['comments', { videoId: 1, createdAt: -1 }], ['reactions', { userId: 1, value: 1 }], ['views', { userId: 1, lastAt: -1 }],
@@ -202,6 +203,12 @@ async function main() {
       // Unbestaetigte E-Mail-Konten duerfen lesen, aber nichts veroeffentlichen, bis die Adresse bestaetigt ist
       if (user && user.emailVerified === false && mailEnabled() && !['GET', 'HEAD'].includes(req.method) && !UNVERIFIED_OK.some((re) => re.test(pathname))) {
         sendJson(res, 403, { message: 'Bitte bestätige zuerst deine E-Mail-Adresse (Link in der E-Mail, die wir dir geschickt haben).', code: 'EMAIL_UNVERIFIED' });
+        return;
+      }
+
+      // Ohne bestaetigte Telefonnummer darf niemand etwas veroeffentlichen oder senden (Lesen bleibt moeglich)
+      if (user && phoneRequired() && !user.phoneVerifiedAt && !['GET', 'HEAD'].includes(req.method) && !UNVERIFIED_OK.some((re) => re.test(pathname))) {
+        sendJson(res, 403, { message: 'Bitte bestätige zuerst deine Telefonnummer.', code: 'PHONE_REQUIRED' });
         return;
       }
 

@@ -6,6 +6,7 @@ import { now, newId, fail, signJwt, hashPassword, checkPassword, str, rateLimit 
 import { verifyGoogleIdToken } from './google.js';
 import { defaultSettings, privateUser, uniqueUsername, MIN_AGE, PARENT_AGE, parseBirthDate } from './model.js';
 import { syncMainGroup } from './maingroups.js';
+import { smsMode, normalizePhone, sendCode, checkCode } from './sms.js';
 import { mailEnabled, sendMail, verifyMail, resetMail, parentMail } from './mailer.js';
 
 const VERIFY_TTL = 48 * 3600 * 1000;
@@ -276,6 +277,39 @@ export function registerAuthRoutes(r) {
   }, { auth: true });
 
   r.get('/api/auth/me', async (ctx) => ({ user: privateUser(ctx.user) }), { auth: true });
+
+  // Telefonnummer bestaetigen (Pflicht fuer jedes Konto, sobald ein SMS-Anbieter eingerichtet ist)
+  r.post('/api/auth/phone/send', async (ctx) => {
+    const { db, user, body } = ctx;
+    if (smsMode() === 'off') fail(503, 'Die Telefon-Bestätigung ist noch nicht eingerichtet.');
+    if (user.phoneVerifiedAt) fail(400, 'Deine Nummer ist schon bestätigt.');
+    const phone = normalizePhone(body.phone);
+    if (!phone) fail(400, 'Bitte gib die Nummer mit Ländervorwahl ein, zum Beispiel +49 151 2345678.');
+    rateLimit('phone:' + user._id, 6, 3600000);
+    rateLimit('phoneip:' + ctx.ip, 20, 3600000);
+    const taken = await db.collection('users').findOne({ phone, phoneVerifiedAt: { $exists: true, $ne: null }, _id: { $ne: user._id } });
+    if (taken) fail(409, 'Diese Nummer ist schon bei einem anderen Konto bestätigt.');
+    const last = await db.collection('phone_codes').findOne({ _id: user._id });
+    if (last && last.sentAt && Date.now() - Date.parse(last.sentAt) < 30000) fail(429, 'Bitte warte kurz, bevor du einen neuen Code anforderst.');
+    try { await sendCode(db, user._id, phone); } catch (e) { console.error('SMS-Versand fehlgeschlagen:', e.twilioStatus, e.twilioCode); fail(502, 'Die SMS konnte nicht gesendet werden. Prüfe die Nummer und versuche es erneut.'); }
+    return { ok: true, resendAfter: 30 };
+  }, { auth: true });
+
+  r.post('/api/auth/phone/verify', async (ctx) => {
+    const { db, user, body } = ctx;
+    if (smsMode() === 'off') fail(503, 'Die Telefon-Bestätigung ist noch nicht eingerichtet.');
+    const phone = normalizePhone(body.phone);
+    const code = String(body.code || '').replace(/\D/g, '');
+    if (!phone || code.length < 4 || code.length > 8) fail(400, 'Bitte gib den Code aus der SMS ein.');
+    rateLimit('phonev:' + user._id, 15, 3600000);
+    const ok = await checkCode(db, user._id, phone, code);
+    if (!ok) fail(400, 'Der Code ist falsch oder abgelaufen.');
+    const taken = await db.collection('users').findOne({ phone, phoneVerifiedAt: { $exists: true, $ne: null }, _id: { $ne: user._id } });
+    if (taken) fail(409, 'Diese Nummer ist schon bei einem anderen Konto bestätigt.');
+    const at = now();
+    await db.collection('users').updateOne({ _id: user._id }, { $set: { phone, phoneVerifiedAt: at, updatedAt: at } });
+    return { ok: true, user: privateUser({ ...user, phone, phoneVerifiedAt: at }) };
+  }, { auth: true });
 
   r.post('/api/auth/logout', async (ctx) => {
     await ctx.db.collection('sessions').deleteOne({ _id: ctx.session._id });

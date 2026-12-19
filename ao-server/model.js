@@ -1,3 +1,4 @@
+import { phoneRequired, maskPhone } from './sms.js';
 // ─────────────────────────────────────────────────────────────
 //  Datenmodell: Standard-Einstellungen, Ausgabeformate, Hilfen
 // ─────────────────────────────────────────────────────────────
@@ -132,6 +133,9 @@ export function privateUser(user) {
     womenVerified: !!user.womenVerified,
     verifier: isReviewer(user),
     moderator: user.moderator === true,
+    phoneVerified: !!user.phoneVerifiedAt,
+    phoneMasked: user.phoneVerifiedAt ? maskPhone(user.phone) : '',
+    phoneRequired: phoneRequired() && !user.phoneVerifiedAt,
     emailVerified: user.emailVerified !== false,
     emailPending: user.emailVerified === false && mailEnabled(),
     birthDate: user.birthDate || null,
