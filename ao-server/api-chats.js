@@ -15,8 +15,7 @@ import { isMainId } from './maingroups.js';
 import { pushToUser } from './api-push.js';
 
 /** Gesichter-Emojis sind im Chat gesperrt und werden entfernt. */
-const FACE_RE = /(?:[\u{1F600}-\u{1F644}\u{1F910}-\u{1F917}\u{1F920}-\u{1F925}\u{1F927}-\u{1F92F}\u{1F970}-\u{1F97A}\u{1F9D0}\u{1FAE0}-\u{1FAE8}\u{263A}\u{2639}\u{1F47F}\u{1F608}](?:\uFE0F|\p{Emoji_Modifier})*(?:\u200D[\u{1F300}-\u{1FAFF}\u{2640}\u{2642}]\uFE0F?)*)/gu;
-const stripFaces = (t) => String(t || '').replace(FACE_RE, '');
+import { stripFaces } from './facefilter.js';
 const MAX_EXTRA_GROUPS = 5;          // neben der Hauptgruppe
 const CHAT_VOICE_MAX_SECONDS = 300;
 const EDIT_WINDOW_MS = 15 * 60 * 1000;

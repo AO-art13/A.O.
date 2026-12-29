@@ -7,6 +7,7 @@
 //    PORT             wird von Render automatisch gesetzt
 //    STORAGE=local    nur fuer lokale Tests (Dateien auf der Festplatte)
 // ─────────────────────────────────────────────────────────────
+import { cleanFaces } from './facefilter.js';
 import http from 'http';
 import fs from 'fs';
 import path from 'path';
@@ -216,7 +217,7 @@ async function main() {
         req, res, db, storage, config, user: user || null, session: session || null,
         params: found.params, query: Object.fromEntries(url.searchParams), ip: clientIp(req), body: {}
       };
-      if (!found.route.opts.rawBody && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) ctx.body = await readJson(req);
+      if (!found.route.opts.rawBody && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) ctx.body = cleanFaces(await readJson(req));
       const result = await found.route.handler(ctx);
       if (!res.headersSent) sendJson(res, 200, result === undefined ? { ok: true } : result);
     } catch (err) {
