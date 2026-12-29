@@ -121,7 +121,7 @@ const canModerate = (u) => isOwner(u) || isMod(u);
 // ── Ausgabe ──
 const employerOut = (e, { full = false, own = false } = {}) => (e ? {
   id: e._id, companyName: e.companyName, tagline: e.tagline || '', industry: e.industry || 'other', size: e.size || '',
-  city: e.city || '', country: e.country || 'DE', logoUrl: e.logo ? e.logo.url : '', verified: !!e.verified,
+  city: e.city || '', country: e.country || 'DE', street: e.street || '', geo: e.geo || null, logoUrl: e.logo ? e.logo.url : '', verified: !!e.verified,
   ...(full ? { website: e.website || '', description: e.description || '', founded: e.founded || null, email: e.email || '', phone: e.phone || '', createdAt: e.createdAt } : {}),
   ...(own ? { logo: e.logo || null, suspended: !!e.suspended, suspendReason: e.suspendReason || '' } : {})
 } : { id: null, companyName: 'Unbekannter Arbeitgeber', verified: false, logoUrl: '' });
@@ -573,6 +573,13 @@ export function registerJobRoutes(r) {
       industry: oneOf(body.industry, JOB_CATEGORIES, 'other'),
       size: oneOf(body.size, SIZES, ''),
       city: text(body.city, { min: 2, max: 80, field: 'Sitz der Firma' }),
+      street: text(body.street, { max: 200, field: 'Adresse' }),
+      geo: (() => {
+        const g = body.geo; if (!g) return null;
+        const lat = Number(g.lat), lng = Number(g.lng);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) fail(400, 'Der Kartenpunkt ist ungueltig.');
+        return { lat: Math.round(lat * 1e6) / 1e6, lng: Math.round(lng * 1e6) / 1e6 };
+      })(),
       country: oneOf(body.country, COUNTRIES, 'DE'),
       website: url(body.website, 'Webseite'),
       description: text(body.description, { min: 30, max: 3000, field: 'Firmenbeschreibung' }),
