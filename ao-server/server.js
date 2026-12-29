@@ -24,7 +24,7 @@ import { registerChatRoutes, ensureSystemGroups } from './api-chats.js';
 import { migrateMainGroups } from './maingroups.js';
 import { registerAdminRoutes } from './api-admin.js';
 import { registerShopRoutes } from './api-shop.js';
-import { registerJobRoutes } from './api-jobs.js';
+import { registerJobRoutes, prepareJobs, JOB_INDEXES } from './api-jobs.js';
 import { registerMeetingRoutes } from './api-meetings.js';
 import { registerFriendRoutes } from './api-friends.js';
 import { registerLiveRoutes } from './api-live.js';
@@ -80,6 +80,7 @@ async function createIndexes(db) {
     ['pictures', { visibility: 1, createdAt: -1 }], ['pictures', { authorId: 1, createdAt: -1 }], ['pictures', { tags: 1 }],
     ['pic_comments', { pictureId: 1, section: 1, createdAt: -1 }], ['pic_likes', { pictureId: 1 }], ['pic_reposts', { userId: 1, createdAt: -1 }], ['pic_saves', { userId: 1, createdAt: -1 }], ['pic_batons', { toId: 1, done: 1 }], ['pictures', { 'relay.rootId': 1 }]
   ];
+  idx.push(...JOB_INDEXES);
   for (const [col, spec] of idx) {
     try { await db.collection(col).createIndex(spec); } catch (e) { console.warn('Index', col, e.message); }
   }
@@ -99,6 +100,7 @@ async function loadJwtSecret(db) {
 async function main() {
   const { db, kind: dbKind } = await connectDatabase();
   if (dbKind === 'mongo') await createIndexes(db);
+  prepareJobs(db).catch((e) => console.warn('Jobboerse-Vorbereitung:', e.message));
   config.jwtSecret = await loadJwtSecret(db);
   config.dbKind = dbKind;
   await ensureSystemGroups(db);
