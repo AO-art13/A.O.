@@ -907,8 +907,7 @@ export function registerJobRoutes(r) {
     const snap = seekerOut(profile); delete snap.cv; delete snap.documents; delete snap.completeness; delete snap.missing; delete snap.updatedAt;
     const doc = { jobId: j._id, employerId: j.employerId, applicantId: user._id, status: 'new', profile: snap, coverLetter, answers, files, createdAt: now(), updatedAt: now(), history: [{ status: 'new', at: now(), by: 'applicant' }], employerNote: '', rating: 0 };
     let id;
-    if (prev) { id = prev._id; await db.collection('applications').updateOne({ _id: id }, { $set: { ...doc, createdAt: prev.createdAt, reappliedAt: now() } }); } else { id = newId(); await db.collection('applications').insertOne({ _id: id, ...doc }); await J(db).updateOne({ _id: j._id }, { $inc: { applicantsCount: 1 } }); }
-    await J(db).updateOne({ _id: j._id }, { $inc: { applicantsCount: 1 } });
+    if (prev) { id = prev._id; await db.collection('applications').updateOne({ _id: id }, { $set: { ...doc, createdAt: prev.createdAt, reappliedAt: now() } }); await J(db).updateOne({ _id: j._id }, { $inc: { applicantsCount: 1 } }); } else { id = newId(); await db.collection('applications').insertOne({ _id: id, ...doc }); await J(db).updateOne({ _id: j._id }, { $inc: { applicantsCount: 1 } }); }
     await notify(db, j.employerId, 'job', user, { link: '#/jobs/application/' + id, text: `Neue Bewerbung von ${profile.firstName} ${profile.lastName} auf „${j.title}“.`, textEn: `New application from ${profile.firstName} ${profile.lastName} for “${j.title}”.` });
     return { application: applicationOut(await db.collection('applications').findOne({ _id: id }), { job: j }) };
   }, { auth: true });
