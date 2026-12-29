@@ -271,7 +271,7 @@ export function registerVideoRoutes(r) {
       const vtt = toVtt(str((c && c.content) || '', { max: 400000, min: 1, field: 'Untertitel-Datei', trim: false }));
       if (!newCaps.some((x) => x.lang === lang)) newCaps.push({ lang, label, vtt });
     }
-    if (kind === 'nasheed' && !newCaps.length) fail(400, 'Bei Poem / Quran sind Untertitel Pflicht. Bitte lade mindestens eine Untertitel-Datei hoch.', { code: 'CAPTIONS_REQUIRED' });
+    if (kind === 'nasheed' && !newCaps.length) fail(400, 'Bei Poem und Quran sind Untertitel Pflicht. Bitte lade mindestens eine Untertitel-Datei hoch.', { code: 'CAPTIONS_REQUIRED' });
     let thumb = null;
     if (body.thumbnail) { storage.assertOwnMedia(body.thumbnail); thumb = body.thumbnail; }
     const doc = {
@@ -354,7 +354,7 @@ export function registerVideoRoutes(r) {
   r.delete('/api/videos/:id/captions/:lang', async (ctx) => {
     const v = await loadVideo(ctx, { mustOwn: true });
     const caps = (v.captions || []).filter((c) => c.lang !== String(ctx.params.lang).toLowerCase());
-    if (v.kind === 'nasheed' && !caps.length && (v.captions || []).length) fail(400, 'Bei Poem / Quran muss mindestens eine Untertitel-Datei bleiben.', { code: 'CAPTIONS_REQUIRED' });
+    if (v.kind === 'nasheed' && !caps.length && (v.captions || []).length) fail(400, 'Bei Poem und Quran muss mindestens eine Untertitel-Datei bleiben.', { code: 'CAPTIONS_REQUIRED' });
     await ctx.db.collection('videos').updateOne({ _id: v._id }, { $set: { captions: caps, updatedAt: now() } });
     return { captions: caps.map((c) => ({ lang: c.lang, label: c.label })) };
   }, { auth: true });

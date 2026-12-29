@@ -148,7 +148,7 @@ export const SYSTEM_GROUPS = [
   { _id: 'g_natur', name: 'Natur & Achtsamkeit', icon: '🌿', description: 'Naturerlebnisse, frische Luft und kleine Auszeiten im Gruenen.' },
   { _id: 'g_gaming', name: 'Gaming Zone', icon: '🎮', description: 'Multiplayer-Abende, neue Games und Zocker-Talk.' },
   { _id: 'g_tech', name: 'Tech Talk', icon: '💡', description: 'Gadgets, Apps und Neuigkeiten aus der Welt der Technik.' },
-  { _id: 'g_nasheed', name: 'Poem / Quran Treff', icon: '🎧', description: 'Die schoensten Poem und Quran-Rezitationen und Gespraeche darueber.' },
+  { _id: 'g_nasheed', name: 'Poem und Quran Treff', icon: '🎧', description: 'Die schoensten Poems und Quran-Rezitationen und Gespraeche darueber.' },
   { _id: 'g_kochen', name: 'Kochen & Backen', icon: '🍳', description: 'Rezepte, Kuechentipps und die besten Gerichte.' },
   { _id: 'g_sport', name: 'Sport & Fitness', icon: '💪', description: 'Workouts, Motivation und Trainingsplaene.' },
   { _id: 'g_talk', name: 'Feierabend-Talk', icon: '☕', description: 'Lockere Gespraeche nach Feierabend – ganz ohne Stress.' },
