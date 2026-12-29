@@ -137,6 +137,7 @@ function jobListOut(j, employer, flags = {}) {
     id: j._id, title: j.title, category: j.category, type: j.type, mode: j.mode, level: j.level || '', city: j.city, country: j.country,
     summary: j.summary, salary: salaryOut(j), skills: (j.skills || []).slice(0, 5), deadline: j.deadline || '', startDate: j.startDate || '',
     createdAt: j.createdAt, status: j.status, employer: employerOut(employer),
+    views: j.views || 0, applicants: j.applicantsCount || 0,
     saved: !!flags.saved, applied: flags.applied || null
   };
 }
@@ -660,6 +661,7 @@ export function registerJobRoutes(r) {
     if (['withdrawn', 'hired'].includes(a.status)) fail(400, 'Diese Bewerbung kann nicht mehr zurueckgezogen werden.');
     const history = [...(a.history || []), { status: 'withdrawn', at: now(), by: 'applicant' }];
     await db.collection('applications').updateOne({ _id: a._id }, { $set: { status: 'withdrawn', updatedAt: now(), history } });
+    await J(db).updateOne({ _id: a.jobId }, { $inc: { applicantsCount: -1 } }).catch(() => {});
     return { ok: true };
   }, { auth: true });
 
@@ -744,7 +746,7 @@ export function registerJobRoutes(r) {
     // Neue, unbestaetigte Konten: wenige Anzeigen pro Tag (Schutz vor Massen-Spam)
     if (!emp.verified && emp.createdAt && Date.now() - Date.parse(emp.createdAt) < 3 * 86400000) rateLimit('jobnew3:' + user._id, 3, 24 * 3600000);
     const id = newId();
-    await J(db).insertOne({ _id: id, employerId: user._id, ...doc, ...deriveJob(doc, emp), ...modFields(verdict), status: 'active', views: 0, applicantsCount: 0, createdAt: now(), updatedAt: now(), expiresAt: new Date(Date.now() + JOB_LIFETIME_MS).toISOString() });
+    await J(db).insertOne({ _id: id, employerId: user._id, ...doc, ...deriveJob(doc, emp), ...modFields(verdict), status: 'active', views: 0, applicantsCount: 0, appCountFixed: true, createdAt: now(), updatedAt: now(), expiresAt: new Date(Date.now() + JOB_LIFETIME_MS).toISOString() });
     bumpJobs();
     const created = await J(db).findOne({ _id: id });
     // Sofort veroeffentlicht; Auffaelliges wird nachtraeglich vom Team geprueft (Nachpruefung)
@@ -906,6 +908,7 @@ export function registerJobRoutes(r) {
     const doc = { jobId: j._id, employerId: j.employerId, applicantId: user._id, status: 'new', profile: snap, coverLetter, answers, files, createdAt: now(), updatedAt: now(), history: [{ status: 'new', at: now(), by: 'applicant' }], employerNote: '', rating: 0 };
     let id;
     if (prev) { id = prev._id; await db.collection('applications').updateOne({ _id: id }, { $set: { ...doc, createdAt: prev.createdAt, reappliedAt: now() } }); } else { id = newId(); await db.collection('applications').insertOne({ _id: id, ...doc }); await J(db).updateOne({ _id: j._id }, { $inc: { applicantsCount: 1 } }); }
+    await J(db).updateOne({ _id: j._id }, { $inc: { applicantsCount: 1 } });
     await notify(db, j.employerId, 'job', user, { link: '#/jobs/application/' + id, text: `Neue Bewerbung von ${profile.firstName} ${profile.lastName} auf „${j.title}“.`, textEn: `New application from ${profile.firstName} ${profile.lastName} for “${j.title}”.` });
     return { application: applicationOut(await db.collection('applications').findOne({ _id: id }), { job: j }) };
   }, { auth: true });
@@ -1140,6 +1143,15 @@ export async function prepareJobs(db) {
     if (!batch.length) break;
     const emp = await loadEmployers(db, batch.map((j) => j.employerId));
     for (const j of batch) { await col.updateOne({ _id: j._id }, { $set: { ...deriveJob(j, emp.get(j.employerId)), modState: j.modState || (j.underReview ? 'reported' : 'auto') } }); done++; }
+  }
+  // Einmalig: Bewerbungszaehler aus den vorhandenen Bewerbungen herleiten (vorher wurde er nicht gepflegt)
+  for (let round = 0; round < 200; round++) {
+    const batch = await col.find({ appCountFixed: { $exists: false } }).limit(200).toArray();
+    if (!batch.length) break;
+    for (const j of batch) {
+      const n = await db.collection('applications').countDocuments({ jobId: j._id, status: { $ne: 'withdrawn' } });
+      await col.updateOne({ _id: j._id }, { $set: { applicantsCount: n, appCountFixed: true } });
+    }
   }
   if (done) { console.log(`Jobboerse: ${done} aeltere Stellen fuer die Suche vorbereitet.`); bumpJobs(); }
 }
