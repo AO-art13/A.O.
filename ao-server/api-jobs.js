@@ -402,8 +402,8 @@ async function vetJob(db, user, emp, doc, selfId) {
   }
   return verdict;
 }
-const modFields = (verdict) => (verdict.decision === 'review'
-  ? { underReview: true, reviewAt: now(), modState: 'pending', modFlags: verdict.flags.map((f) => f.id), modReasons: [...new Set(verdict.flags.map((f) => f.reason))], modScore: verdict.score, modReason: '', modNote: '' }
+const modFields = (verdict, { hold = false } = {}) => (verdict.decision === 'review'
+  ? { underReview: hold, reviewAt: now(), modState: 'pending', modFlags: verdict.flags.map((f) => f.id), modReasons: [...new Set(verdict.flags.map((f) => f.reason))], modScore: verdict.score, modReason: '', modNote: '' }
   : { modState: 'auto', modFlags: verdict.flags.map((f) => f.id), modScore: verdict.score });
 async function notifyEmployer(db, actor, job, text, textEn) {
   await notify(db, job.employerId, 'job', actor, { link: '#/jobs/manage', text, textEn }).catch(() => {});
@@ -747,12 +747,10 @@ export function registerJobRoutes(r) {
     await J(db).insertOne({ _id: id, employerId: user._id, ...doc, ...deriveJob(doc, emp), ...modFields(verdict), status: 'active', views: 0, applicantsCount: 0, createdAt: now(), updatedAt: now(), expiresAt: new Date(Date.now() + JOB_LIFETIME_MS).toISOString() });
     bumpJobs();
     const created = await J(db).findOne({ _id: id });
-    if (verdict.decision === 'review') {
-      await modLog(db, { kind: 'held', jobId: id, employerId: user._id, actorId: null, title: doc.title, flags: verdict.flags.map((f) => f.id), score: verdict.score });
-    } else {
-      notifyAlerts(db, created, emp, user).catch((e) => console.warn('Suchauftraege:', e.message));
-    }
-    return { job: jobDetailOut(created, emp, { mine: true }), held: verdict.decision === 'review', message: verdict.decision === 'review' ? 'Deine Anzeige wird kurz vom Moderations-Team geprueft und erscheint danach automatisch. Das dauert meist weniger als einen Tag.' : '' };
+    // Sofort veroeffentlicht; Auffaelliges wird nachtraeglich vom Team geprueft (Nachpruefung)
+    if (verdict.decision === 'review') await modLog(db, { kind: 'held', jobId: id, employerId: user._id, actorId: null, title: doc.title, flags: verdict.flags.map((f) => f.id), score: verdict.score });
+    notifyAlerts(db, created, emp, user).catch((e) => console.warn('Suchauftraege:', e.message));
+    return { job: jobDetailOut(created, emp, { mine: true }), held: false, message: '' };
   }, { auth: true });
 
   // ───────── Einzelne Stelle ─────────
@@ -797,7 +795,7 @@ export function registerJobRoutes(r) {
       verdict = await vetJob(db, user, emp, doc, j._id);
       if (j.modState === 'changes' || j.modState === 'appeal') {
         // Nach einer Aenderungs-Bitte geht die Anzeige immer zurueck in die Pruefung
-        Object.assign(set, modFields({ ...verdict, decision: 'review' }));
+        Object.assign(set, modFields({ ...verdict, decision: 'review' }, { hold: true }));
       } else if (verdict.decision === 'review') Object.assign(set, modFields(verdict));
       else if (!j.underReview) Object.assign(set, modFields(verdict));
     }
@@ -936,7 +934,7 @@ export function registerJobRoutes(r) {
     const { db, query } = ctx;
     const filter = oneOf(query.filter, ['all', 'pending', 'reported', 'appeal', 'changes'], 'all');
     const col = J(db);
-    const mq = { underReview: true };
+    const mq = { $or: [{ underReview: true }, { modState: 'pending' }] };
     const states = { pending: ['pending'], reported: ['reported'], appeal: ['appeal'], changes: ['changes'], all: null }[filter];
     const jobs = (await col.find(mq).sort({ reviewAt: 1 }).limit(300).toArray()).filter((j) => !states || states.includes(j.modState || (j.underReview ? 'reported' : 'auto')));
     const appeals = filter === 'all' || filter === 'appeal' ? await col.find({ modState: 'appeal', underReview: { $ne: true } }).sort({ appealAt: 1 }).limit(100).toArray() : [];
@@ -991,7 +989,7 @@ export function registerJobRoutes(r) {
       await db.collection('jobreports').updateMany({ jobId: j._id, status: 'open' }, { $set: { status: 'dismissed', resolvedAt: now() } });
       for (const x of open) if (x.reporterId && x.w !== 0) await db.collection('users').updateOne({ _id: x.reporterId }, { $inc: { jobFalseReports: 1 } }).catch(() => {});
       bumpJobs();
-      if (j.modState === 'pending' || j.modState === 'appeal') {
+      if (j.modState === 'appeal') {
         await notifyEmployer(db, user, j, `Deine Anzeige „${j.title}“ wurde geprueft und ist jetzt veroeffentlicht.`, `Your listing “${j.title}” was reviewed and is now live.`);
         if (j.status === 'active') notifyAlerts(db, { ...j, underReview: false }, emp, user).catch(() => {});
       }
