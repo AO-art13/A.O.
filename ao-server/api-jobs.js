@@ -208,7 +208,7 @@ function parseSeeker(storage, body) {
   const availableFrom = availability === 'date' ? day(body.availableFrom, 'Verfuegbar ab') : '';
   if (availability === 'date' && !availableFrom) fail(400, 'Bitte ein Datum fuer „Verfuegbar ab“ angeben.');
   const workAuth = oneOf(body.workAuth, WORK_AUTH, 'eu');
-  const about = text(body.about, { max: 2000, field: 'Ueber mich' });
+  const about = text(body.about, { max: 10000, field: 'Ueber mich' });
   const wishTypes = (Array.isArray(body.wishTypes) ? body.wishTypes : []).filter((x) => JOB_TYPES.includes(x)).slice(0, JOB_TYPES.length);
   const wishCategories = (Array.isArray(body.wishCategories) ? body.wishCategories : []).filter((x) => JOB_CATEGORIES.includes(x)).slice(0, 6);
   const wishModes = (Array.isArray(body.wishModes) ? body.wishModes : []).filter((x) => JOB_MODES.includes(x));
@@ -227,7 +227,7 @@ function parseSeeker(storage, body) {
     const to = current ? '' : month(e.to, 'Ende');
     if (!current && !to) fail(400, 'Bitte bei jeder Station das Ende angeben oder „aktuell“ waehlen.');
     if (to && to < from) fail(400, `Station „${title}“: Das Ende liegt vor dem Beginn.`);
-    experiences.push({ title, company, from, to, current, description: text(e.description, { max: 800, field: 'Beschreibung' }) });
+    experiences.push({ title, company, from, to, current, description: text(e.description, { max: 5000, field: 'Beschreibung' }) });
   }
   const education = [];
   if (body.education != null && !Array.isArray(body.education)) fail(400, 'Ausbildung ist ungueltig.');
@@ -886,7 +886,7 @@ export function registerJobRoutes(r) {
     const prev = await db.collection('applications').findOne({ jobId: j._id, applicantId: user._id });
     if (prev && prev.status !== 'withdrawn') fail(409, 'Du hast dich bereits auf diese Stelle beworben.', { code: 'ALREADY_APPLIED' });
 
-    const coverLetter = text(body.coverLetter, { max: 3000, field: 'Anschreiben' });
+    const coverLetter = text(body.coverLetter, { max: 10000, field: 'Anschreiben' });
     const qs = j.questions || [];
     const given = Array.isArray(body.answers) ? body.answers : [];
     const answers = qs.map((q, i) => {
