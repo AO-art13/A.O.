@@ -9,7 +9,7 @@ import { isOwner } from './api-admin.js';
 import { activeMeeting, meetingOut } from './api-meetings.js';
 import { friendIds } from './api-friends.js';
 import { now, newId, fail, str, bool, intParam, rateLimit, oneOf } from './core.js';
-import { userCard, isOnline, mergeSettings, searchRegex } from './model.js';
+import { userCard, isOnline, mergeSettings, searchRegex, planLimits } from './model.js';
 import { loadUsersMap, isFollowing, notify } from './api-users.js';
 import { isMainId } from './maingroups.js';
 import { pushToUser } from './api-push.js';
@@ -74,7 +74,7 @@ export function groupConfig(c) {
     bannerUrl: (c.banner && c.banner.url) || '',
     iconUrl: (c.iconImage && c.iconImage.url) || '',
     joinMode: c.joinMode === 'approval' ? 'approval' : 'open',
-    maxMembers: c.challenge ? 50 : c.system ? 0 : Math.min(Math.max(Number(c.maxMembers) || GROUP_MAX_MEMBERS, 2), GROUP_MAX_MEMBERS),
+    maxMembers: c.challenge ? 50 : c.system ? 0 : (c.maxMembers === 0 ? 0 : Math.min(Math.max(Number(c.maxMembers) || GROUP_MAX_MEMBERS, 2), 1000000)),
     wallpaperUrl: (c.wallpaper && c.wallpaper.url) || '',
     wallpaperDim: Number.isFinite(Number(c.wallpaperDim)) ? Math.min(80, Math.max(0, Number(c.wallpaperDim))) : 30,
     language: GROUP_LANGUAGES.includes(c.language) ? c.language : 'any',
@@ -85,14 +85,14 @@ export function groupConfig(c) {
     whoCanPost: c.whoCanPost === 'admins' ? 'admins' : 'all',
     allowMedia: c.allowMedia !== false,
     allowPolls: c.allowPolls !== false,
-    slowMode: SLOW_MODES.includes(Number(c.slowMode)) ? Number(c.slowMode) : 0,
+    slowMode: Number.isInteger(Number(c.slowMode)) && Number(c.slowMode) > 0 && Number(c.slowMode) <= 86400 ? Number(c.slowMode) : 0,
     membersCanInvite: c.membersCanInvite !== false,
     showMembers: c.showMembers !== false
   };
 }
 
 // Eingaben der Gruppen-Konfiguration pruefen und als $set-Objekt liefern
-function readGroupConfig(body, storage) {
+function readGroupConfig(body, storage, limits = planLimits(null)) {
   const set = {};
   if (body.category !== undefined) set.category = oneOf(body.category, GROUP_CATEGORIES, 'sonstiges');
   if (body.tags !== undefined) {
@@ -106,7 +106,17 @@ function readGroupConfig(body, storage) {
   if (body.banner !== undefined) { if (body.banner) { storage.assertOwnMedia(body.banner); set.banner = { url: body.banner.url, publicId: body.banner.publicId, resourceType: 'image' }; } else set.banner = null; }
   if (body.iconImage !== undefined) { if (body.iconImage) { storage.assertOwnMedia(body.iconImage); set.iconImage = { url: body.iconImage.url, publicId: body.iconImage.publicId, resourceType: 'image' }; } else set.iconImage = null; }
   if (body.joinMode !== undefined) set.joinMode = oneOf(body.joinMode, ['open', 'approval'], 'open');
-  if (body.maxMembers !== undefined) set.maxMembers = intParam(body.maxMembers, { min: 2, max: GROUP_MAX_MEMBERS, fallback: GROUP_MAX_MEMBERS });
+  if (body.maxMembers !== undefined) {
+    const want = Number(body.maxMembers);
+    if (want === 0) {
+      if (limits.maxMembers !== 0 && limits.keep !== 0) fail(403, 'Gruppen ohne Mitgliederlimit gibt es nur mit Gold A.O.', { code: 'PLAN_REQUIRED', need: 'gold' });
+      set.maxMembers = 0;
+    } else {
+      const n = intParam(body.maxMembers, { min: 2, max: 1000000, fallback: GROUP_MAX_MEMBERS });
+      if (limits.maxMembers !== 0 && n > limits.maxMembers && !(limits.keep > 0 && n <= limits.keep)) fail(403, limits.plan ? `Mit deinem Abo sind Gruppen bis ${limits.maxMembers} Personen moeglich. Fuer mehr brauchst du Gold A.O.` : `Gruppen mit mehr als ${limits.maxMembers} Personen gibt es mit Ocean A.O. (bis 50) und Gold A.O. (unbegrenzt).`, { code: 'PLAN_REQUIRED', need: n > 50 ? 'gold' : 'ocean', limit: limits.maxMembers });
+      set.maxMembers = n;
+    }
+  }
   if (body.wallpaper !== undefined) { if (body.wallpaper) { storage.assertOwnMedia(body.wallpaper); set.wallpaper = { url: body.wallpaper.url, publicId: body.wallpaper.publicId, resourceType: 'image' }; } else set.wallpaper = null; }
   if (body.wallpaperDim !== undefined) set.wallpaperDim = intParam(body.wallpaperDim, { min: 0, max: 80, fallback: 30 });
   if (body.language !== undefined) set.language = oneOf(body.language, GROUP_LANGUAGES, 'any');
@@ -117,7 +127,17 @@ function readGroupConfig(body, storage) {
   if (body.whoCanPost !== undefined) set.whoCanPost = oneOf(body.whoCanPost, ['all', 'admins'], 'all');
   if (body.allowMedia !== undefined) set.allowMedia = bool(body.allowMedia, true);
   if (body.allowPolls !== undefined) set.allowPolls = bool(body.allowPolls, true);
-  if (body.slowMode !== undefined) set.slowMode = SLOW_MODES.includes(Number(body.slowMode)) ? Number(body.slowMode) : 0;
+  if (body.slowMode !== undefined) {
+    const n = Math.round(Number(body.slowMode) || 0);
+    if (n < 0 || n > 86400) fail(400, 'Die Verzoegerung darf hoechstens 24 Stunden betragen.');
+    if (limits.customSlow) {
+      if (n > 0 && n < limits.minSlow) fail(400, `Die Verzoegerung muss mindestens ${limits.minSlow} Sekunden betragen (oder aus sein).`, { code: 'SLOW_MIN', min: limits.minSlow });
+      set.slowMode = n;
+    } else {
+      if (n > 0 && !SLOW_MODES.includes(n) && n !== limits.keepSlow) fail(403, 'Eigene Verzoegerungszeiten gibt es nur mit Gold A.O.', { code: 'PLAN_REQUIRED', need: 'gold' });
+      set.slowMode = n;
+    }
+  }
   if (body.membersCanInvite !== undefined) set.membersCanInvite = bool(body.membersCanInvite, true);
   if (body.showMembers !== undefined) set.showMembers = bool(body.showMembers, true);
   return set;
@@ -480,7 +500,7 @@ export function registerChatRoutes(r) {
     const womenOnly = user.gender === 'female';
     if (womenOnly && !user.womenVerified) fail(403, 'Frauen-Gruppen koennen nur verifizierte Frauen erstellen.');
     if (!womenOnly && user.gender !== 'male') fail(403, 'Bitte waehle zuerst dein Geschlecht.', { code: 'GENDER_RESTRICTED' });
-    const cfgSet = readGroupConfig(body, ctx.storage);
+    const cfgSet = readGroupConfig(body, ctx.storage, planLimits(user));
     if (cfgSet.maxMembers === undefined) cfgSet.maxMembers = GROUP_MAX_MEMBERS;
     const chat = {
       ...cfgSet,
@@ -748,7 +768,8 @@ export function registerChatRoutes(r) {
     const chat = await getChat(db, params.id);
     const me = await getMembership(db, chat._id, user._id);
     if (chat.type !== 'group' || chat.system || !isAdmin(me)) fail(403, 'Nur Admins koennen die Gruppe bearbeiten.');
-    const set = readGroupConfig(body, ctx.storage);
+    const ownerUser = chat.ownerId === user._id ? user : await db.collection('users').findOne({ _id: chat.ownerId });
+    const set = readGroupConfig(body, ctx.storage, { ...planLimits(ownerUser), keep: chat.maxMembers, keepSlow: chat.slowMode });
     if (body.name !== undefined) set.name = str(body.name, { max: 60, min: 2, field: 'Gruppenname' });
     if (body.description !== undefined) set.description = str(body.description, { max: 300, field: 'Beschreibung' });
     if (body.icon !== undefined) set.icon = str(body.icon, { max: 8, min: 1, field: 'Symbol' });

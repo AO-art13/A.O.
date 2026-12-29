@@ -104,8 +104,20 @@ export function userCard(user) {
     name: user.name,
     username: user.username,
     avatarUrl: user.avatarUrl || '',
-    verified: !!user.verified
+    verified: !!user.verified,
+    badge: badgeOf(user)
   };
+}
+
+// ── Abo-Stufen: Ocean A.O. (blauer Haken) und Gold A.O. (goldener Haken) ──
+export const PLAN_IDS = ['ocean', 'gold'];
+export const FREE_GROUP_MEMBERS = 30;
+export const badgeOf = (u) => (u && u.plan === 'gold' ? 'gold' : u && u.plan === 'ocean' ? 'blue' : null);
+/** Was darf dieses Konto bei Gruppen? maxMembers 0 = unbegrenzt; minSlow: kleinste erlaubte Verzoegerung (0 = Standard-Stufen) */
+export function planLimits(u) {
+  if (u && u.plan === 'gold') return { plan: 'gold', maxMembers: 0, customSlow: true, minSlow: 30 };
+  if (u && u.plan === 'ocean') return { plan: 'ocean', maxMembers: 50, customSlow: false, minSlow: 0 };
+  return { plan: null, maxMembers: FREE_GROUP_MEMBERS, customSlow: false, minSlow: 0 };
 }
 
 // Pruefende fuer die Frauen-Verifizierung: Frauen mit Pruef-Rolle.
@@ -131,6 +143,10 @@ export function privateUser(user) {
     rulesVersion: user.rulesVersion || null,
     rulesAcceptedAt: user.rulesAcceptedAt || null,
     womenVerified: !!user.womenVerified,
+    plan: user.plan || null,
+    planSince: user.planSince || null,
+    planRequest: user.planRequest || null,
+    identityVerified: !!user.identityVerified,
     verifier: isReviewer(user),
     moderator: user.moderator === true,
     phoneVerified: !!user.phoneVerifiedAt,

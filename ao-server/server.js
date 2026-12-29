@@ -31,6 +31,7 @@ import { registerLiveRoutes } from './api-live.js';
 import { registerErrorRoutes, setErrorDb, recordServerError, traceRequest } from './api-errors.js';
 import { registerReportRoutes } from './api-reports.js';
 import { registerVerifyRoutes } from './api-verify.js';
+import { registerPlanRoutes } from './api-plans.js';
 import { registerSocialRoutes } from './api-social.js';
 import { registerPushRoutes } from './api-push.js';
 import { registerPictureRoutes } from './api-pictures.js';
@@ -131,6 +132,7 @@ async function main() {
   setErrorDb(db);
   registerReportRoutes(router);
   registerVerifyRoutes(router);
+  registerPlanRoutes(router);
   registerSocialRoutes(router);
   registerPushRoutes(router);
   registerPictureRoutes(router);

@@ -19,7 +19,7 @@ const IMG_RE = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/;
 import { isReviewer } from './model.js';
 import { notify } from './api-users.js';
 
-function checkImage(data) {
+export function checkImage(data) {
   const s = String(data || '');
   if (s.length > MAX_IMG_CHARS) fail(413, 'Das Bild ist zu gross. Bitte ein kleineres Foto waehlen.');
   const m = IMG_RE.exec(s);
