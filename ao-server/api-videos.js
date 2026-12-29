@@ -261,6 +261,17 @@ export function registerVideoRoutes(r) {
     if (mediaType !== expected) fail(400, 'Die Datei passt nicht zur Beitragsart.');
     const fields = validateEdit({ visibility: 'public', category: kind === 'nasheed' ? 'Nasheed' : kind === 'podcast' ? 'Podcast' : 'Community', ...body }, null);
     if (!fields.title) fail(400, 'Bitte einen Titel angeben.');
+    // Poem / Quran: Untertitel sind Pflicht
+    const capsIn = Array.isArray(body.captions) ? body.captions.slice(0, 12) : [];
+    const newCaps = [];
+    for (const c of capsIn) {
+      const lang = String((c && c.lang) || '').toLowerCase();
+      if (!LANG_RE.test(lang)) fail(400, 'Bitte eine gueltige Sprache angeben (z. B. de, en, ar).');
+      const label = str((c && c.label) || lang.toUpperCase(), { max: 40, min: 1, field: 'Name' });
+      const vtt = toVtt(str((c && c.content) || '', { max: 400000, min: 1, field: 'Untertitel-Datei', trim: false }));
+      if (!newCaps.some((x) => x.lang === lang)) newCaps.push({ lang, label, vtt });
+    }
+    if (kind === 'nasheed' && !newCaps.length) fail(400, 'Bei Poem / Quran sind Untertitel Pflicht. Bitte lade mindestens eine Untertitel-Datei hoch.', { code: 'CAPTIONS_REQUIRED' });
     let thumb = null;
     if (body.thumbnail) { storage.assertOwnMedia(body.thumbnail); thumb = body.thumbnail; }
     const doc = {
@@ -276,7 +287,7 @@ export function registerVideoRoutes(r) {
       commentsEnabled: fields.commentsEnabled !== false,
       allowDownload: fields.allowDownload !== false,
       language: fields.language || '',
-      captions: [],
+      captions: newCaps,
       mediaUrl: media.url,
       mediaPublicId: media.publicId,
       mediaType,
@@ -343,6 +354,7 @@ export function registerVideoRoutes(r) {
   r.delete('/api/videos/:id/captions/:lang', async (ctx) => {
     const v = await loadVideo(ctx, { mustOwn: true });
     const caps = (v.captions || []).filter((c) => c.lang !== String(ctx.params.lang).toLowerCase());
+    if (v.kind === 'nasheed' && !caps.length && (v.captions || []).length) fail(400, 'Bei Poem / Quran muss mindestens eine Untertitel-Datei bleiben.', { code: 'CAPTIONS_REQUIRED' });
     await ctx.db.collection('videos').updateOne({ _id: v._id }, { $set: { captions: caps, updatedAt: now() } });
     return { captions: caps.map((c) => ({ lang: c.lang, label: c.label })) };
   }, { auth: true });
