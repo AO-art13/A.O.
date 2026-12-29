@@ -92,9 +92,25 @@ function month(v, field) {
   return s;
 }
 const todayStr = () => new Date().toISOString().slice(0, 10);
+/** Zahl mit Tausenderpunkt/Dezimalkomma oder umgekehrt verstehen (1.500,50 / 1,500.50 / 1500.5 / 50k) */
+export function parseMoneyText(v) {
+  if (typeof v === 'number') return v;
+  let t = String(v).trim().toLowerCase().replace(/[\s'\u2019]/g, '').replace(/€|eur(o)?/g, '');
+  if (!t) return null;
+  let mult = 1;
+  if (t.endsWith('k')) { mult = 1000; t = t.slice(0, -1); }
+  if (!/^[\d.,]+$/.test(t)) return NaN;
+  const d = t.lastIndexOf('.'), c = t.lastIndexOf(',');
+  if (d >= 0 && c >= 0) { const dec = t[Math.max(d, c)]; t = t.split(dec === '.' ? ',' : '.').join('').replace(dec, '.'); }
+  else if (d >= 0 || c >= 0) {
+    const ch = d >= 0 ? '.' : ','; const parts = t.split(ch);
+    if (parts.length > 2 || (parts[1].length === 3 && parts[0] !== '0' && parts[0] !== '')) t = parts.join(''); else t = parts.join('.');
+  }
+  const n = Number(t) * mult; return Number.isFinite(n) ? n : NaN;
+}
 function money(v, field) {
   if (v == null || v === '') return null;
-  const n = Number(v);
+  const n = parseMoneyText(v);
   if (!Number.isFinite(n) || n < 0 || n > 10000000) fail(400, `${field} ist ungueltig.`);
   return Math.round(n * 100) / 100;
 }
@@ -137,7 +153,7 @@ function jobListOut(j, employer, flags = {}) {
     id: j._id, title: j.title, category: j.category, type: j.type, mode: j.mode, level: j.level || '', city: j.city, country: j.country,
     summary: j.summary, salary: salaryOut(j), skills: (j.skills || []).slice(0, 5), deadline: j.deadline || '', startDate: j.startDate || '',
     createdAt: j.createdAt, status: j.status, employer: employerOut(employer),
-    views: j.views || 0, applicants: j.applicantsCount || 0,
+    views: j.views || 0, applicants: j.applicantsCount || 0, positions: j.positions || 1, hiredCount: j.hiredCount || 0, imageUrl: j.image ? j.image.url : '',
     saved: !!flags.saved, applied: flags.applied || null
   };
 }
@@ -190,10 +206,11 @@ function parseJob(body) {
   if (salaryMin == null && salaryMax == null) { salaryMin = null; salaryMax = null; }
   const salaryPeriod = oneOf(body.salaryPeriod, PERIODS, 'year');
   const showSalary = bool(body.showSalary, true);
+  const positions = intParam(body.positions, { min: 1, max: 999, fallback: 1 });
   const startDate = body.startDate === 'asap' ? 'asap' : day(body.startDate, 'Startdatum');
   const deadline = day(body.deadline, 'Bewerbungsfrist');
   if (deadline && deadline < todayStr()) fail(400, 'Die Bewerbungsfrist liegt in der Vergangenheit.');
-  return { title, category, type, mode, level, education, city, country, zip, summary, description, aboutRole, tasks, requirements, niceToHave, benefits, skills, questions, howToApply, hours, languages, salaryMin, salaryMax, salaryPeriod, showSalary, startDate: startDate || 'asap', deadline };
+  return { title, category, type, mode, level, education, city, country, zip, summary, description, aboutRole, tasks, requirements, niceToHave, benefits, skills, questions, howToApply, hours, languages, salaryMin, salaryMax, salaryPeriod, showSalary, positions, startDate: startDate || 'asap', deadline };
 }
 
 // ── Bewerberprofil ──
@@ -608,7 +625,8 @@ export function registerJobRoutes(r) {
     if (!e) fail(404, 'Arbeitgeber nicht gefunden.');
     const today = todayStr();
     const jobs = (await J(ctx.db).find({ employerId: e._id, status: 'active' }).sort({ createdAt: -1 }).limit(100).toArray()).filter((j) => isLive(j, today));
-    return { employer: employerOut(e, { full: true }), jobs: jobs.map((j) => jobListOut(j, e)) };
+    const hiredTotal = await ctx.db.collection('applications').countDocuments({ employerId: e._id, status: 'hired' });
+    return { employer: { ...employerOut(e, { full: true }), hiredTotal }, jobs: jobs.map((j) => jobListOut(j, e)) };
   });
 
   // ───────── Bewerberprofil ─────────
@@ -704,6 +722,7 @@ export function registerJobRoutes(r) {
       }
     }
     await db.collection('applications').updateOne({ _id: a._id }, { $set: set });
+    if (changed && (set.status === 'hired' || a.status === 'hired')) await J(db).updateOne({ _id: a.jobId }, { $inc: { hiredCount: set.status === 'hired' ? 1 : -1 } }).catch(() => {});
     if (changed && NOTIFY_STATUSES.includes(set.status)) {
       const job = await J(db).findOne({ _id: a.jobId });
       const emp = await db.collection('employers').findOne({ _id: a.employerId });
@@ -745,8 +764,10 @@ export function registerJobRoutes(r) {
     const verdict = await vetJob(db, user, emp, doc, null);
     // Neue, unbestaetigte Konten: wenige Anzeigen pro Tag (Schutz vor Massen-Spam)
     if (!emp.verified && emp.createdAt && Date.now() - Date.parse(emp.createdAt) < 3 * 86400000) rateLimit('jobnew3:' + user._id, 3, 24 * 3600000);
+    let image = null;
+    if (body.image) { ctx.storage.assertOwnMedia(body.image); image = { url: body.image.url, publicId: body.image.publicId }; }
     const id = newId();
-    await J(db).insertOne({ _id: id, employerId: user._id, ...doc, ...deriveJob(doc, emp), ...modFields(verdict), status: 'active', views: 0, applicantsCount: 0, appCountFixed: true, createdAt: now(), updatedAt: now(), expiresAt: new Date(Date.now() + JOB_LIFETIME_MS).toISOString() });
+    await J(db).insertOne({ _id: id, employerId: user._id, image, hiredCount: 0, ...doc, ...deriveJob(doc, emp), ...modFields(verdict), status: 'active', views: 0, applicantsCount: 0, appCountFixed: true, createdAt: now(), updatedAt: now(), expiresAt: new Date(Date.now() + JOB_LIFETIME_MS).toISOString() });
     bumpJobs();
     const created = await J(db).findOne({ _id: id });
     // Sofort veroeffentlicht; Auffaelliges wird nachtraeglich vom Team geprueft (Nachpruefung)
@@ -771,7 +792,9 @@ export function registerJobRoutes(r) {
       if (a) applied = { id: a._id, status: a.status };
     }
     const seeker = user ? await db.collection('seekers').findOne({ _id: user._id }) : null;
-    return { job: { ...jobDetailOut(j, emp, { saved, applied, mine, mod: canModerate(user) }), live: isLive(j), closed: j.status === 'closed', mine, applied }, me: user ? { hasProfile: !!seeker, missing: seekerMissing(seeker), canApply: !mine } : null };
+    const hiredTotal = await db.collection('applications').countDocuments({ employerId: j.employerId, status: 'hired' });
+    const detail = jobDetailOut(j, emp, { saved, applied, mine, mod: canModerate(user) }); detail.employer.hiredTotal = hiredTotal;
+    return { job: { ...detail, live: isLive(j), closed: j.status === 'closed', mine, applied }, me: user ? { hasProfile: !!seeker, missing: seekerMissing(seeker), canApply: !mine } : null };
   });
 
   r.patch('/api/jobs/:id', async (ctx) => {
@@ -789,6 +812,12 @@ export function registerJobRoutes(r) {
       if (j.status === 'suspended') fail(403, 'Diese Anzeige ist gesperrt.');
       set.status = status;
       if (status === 'active' && j.expiresAt <= now()) set.expiresAt = new Date(Date.now() + JOB_LIFETIME_MS).toISOString();
+    }
+    if (body.image !== undefined) {
+      if (body.image) {
+        ctx.storage.assertOwnMedia(body.image);
+        if (!j.image || j.image.publicId !== body.image.publicId) { set.image = { url: body.image.url, publicId: body.image.publicId }; if (j.image) ctx.storage.destroy(j.image.publicId, 'image'); }
+      } else if (j.image) { set.image = null; ctx.storage.destroy(j.image.publicId, 'image'); }
     }
     let verdict = null;
     if (body.title !== undefined || body.description !== undefined) {
@@ -1149,7 +1178,8 @@ export async function prepareJobs(db) {
     if (!batch.length) break;
     for (const j of batch) {
       const n = await db.collection('applications').countDocuments({ jobId: j._id, status: { $ne: 'withdrawn' } });
-      await col.updateOne({ _id: j._id }, { $set: { applicantsCount: n, appCountFixed: true } });
+      const h = await db.collection('applications').countDocuments({ jobId: j._id, status: 'hired' });
+      await col.updateOne({ _id: j._id }, { $set: { applicantsCount: n, hiredCount: h, appCountFixed: true } });
     }
   }
   if (done) { console.log(`Jobboerse: ${done} aeltere Stellen fuer die Suche vorbereitet.`); bumpJobs(); }
