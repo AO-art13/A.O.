@@ -1008,6 +1008,7 @@ export function registerJobRoutes(r) {
     if (!j) fail(404, 'Stelle nicht gefunden.');
     const action = oneOf(body.action, ['approve', 'remove', 'changes', 'dismiss'], null);
     if (!action) fail(400, 'Ungueltige Aktion.');
+    if (j.employerId === user._id && (action === 'approve' || action === 'dismiss')) fail(403, 'Eigene Anzeigen kannst du nicht selbst freigeben. Das muss jemand anderes aus dem Team tun.', { code: 'SELF_REVIEW' });
     const reason = action === 'remove' || action === 'changes' ? oneOf(body.reason, MOD_REASONS, null) : null;
     if ((action === 'remove' || action === 'changes') && !reason) fail(400, 'Bitte einen Grund waehlen.');
     const note = text(body.note || '', { max: 500, field: 'Hinweis' });
@@ -1044,6 +1045,7 @@ export function registerJobRoutes(r) {
     needMod(ctx.user);
     const j = await J(ctx.db).findOne({ _id: ctx.params.id });
     if (!j) fail(404, 'Stelle nicht gefunden.');
+    if (j.employerId === ctx.user._id) fail(403, 'Eigene Anzeigen kannst du nicht selbst freigeben.', { code: 'SELF_REVIEW' });
     await J(ctx.db).updateOne({ _id: j._id }, { $set: { underReview: false, modState: 'approved' } });
     await ctx.db.collection('jobreports').updateMany({ jobId: j._id, status: 'open' }, { $set: { status: 'dismissed', resolvedAt: now() } });
     bumpJobs();
@@ -1071,6 +1073,7 @@ export function registerJobRoutes(r) {
     needMod(ctx.user);
     const e = await ctx.db.collection('employers').findOne({ _id: ctx.params.id });
     if (!e) fail(404, 'Arbeitgeber nicht gefunden.');
+    if (e._id === ctx.user._id) fail(403, 'Du kannst dein eigenes Unternehmen nicht selbst verifizieren. Das muss jemand anderes aus dem Team tun.', { code: 'SELF_VERIFY' });
     const verified = ctx.body.verified !== false;
     await ctx.db.collection('employers').updateOne({ _id: e._id }, { $set: { verified } });
     await J(ctx.db).updateMany({ employerId: e._id }, { $set: { employerVerified: verified } });
