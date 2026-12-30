@@ -430,7 +430,7 @@ export function registerUserRoutes(r) {
       db.collection('wishlists').deleteMany({ _id: user._id }),
       db.collection('productreviews').deleteMany({ userId: user._id }),
       db.collection('verifications').deleteMany({ _id: user._id }),
-      purgeJobData(db, user._id)
+      purgeJobData(db, user._id, storage)
     ]);
     await db.collection('users').deleteOne({ _id: user._id });
     return { ok: true };

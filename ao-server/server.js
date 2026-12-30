@@ -37,6 +37,7 @@ import { registerPushRoutes } from './api-push.js';
 import { registerPictureRoutes } from './api-pictures.js';
 import { registerCommunityRoutes, ensureChallengeGroups } from './api-community.js';
 import { mailEnabled, debugOutbox } from './mailer.js';
+import { startMediaGc, MEDIA_INDEXES } from './media-gc.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const env = process.env;
@@ -81,7 +82,7 @@ async function createIndexes(db) {
     ['pictures', { visibility: 1, createdAt: -1 }], ['pictures', { authorId: 1, createdAt: -1 }], ['pictures', { tags: 1 }],
     ['pic_comments', { pictureId: 1, section: 1, createdAt: -1 }], ['pic_likes', { pictureId: 1 }], ['pic_reposts', { userId: 1, createdAt: -1 }], ['pic_saves', { userId: 1, createdAt: -1 }], ['pic_batons', { toId: 1, done: 1 }], ['pictures', { 'relay.rootId': 1 }]
   ];
-  idx.push(...JOB_INDEXES);
+  idx.push(...JOB_INDEXES, ...MEDIA_INDEXES);
   for (const [col, spec] of idx) {
     try { await db.collection(col).createIndex(spec); } catch (e) { console.warn('Index', col, e.message); }
   }
@@ -115,6 +116,7 @@ async function main() {
     publicBaseUrl: config.publicBaseUrl
   });
   console.log('Datei-Speicher:', storage.provider);
+  startMediaGc(db, storage);
 
   const router = new Router();
   router.get('/api/health', async () => ({ ok: true, db: dbKind, storage: storage.provider, mail: mailEnabled(), time: now() }));

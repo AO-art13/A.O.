@@ -12,6 +12,7 @@ import { corsHeaders } from './core.js';
 import { streamBackup } from './backup.js';
 import { userCard, searchRegex, ONLINE_WINDOW_MS, ownerGuard } from './model.js';
 import { removeFromWomenChats } from './api-verify.js';
+import { purgeJobData } from './api-jobs.js';
 
 const OWNER = String(process.env.OWNER_USERNAME || 'berhanor').toLowerCase();
 // Der Betreiber wird an die Konto-ID gebunden (nicht nur an den Namen): Wer spaeter den Benutzernamen bekommt, wird dadurch nie Betreiber.
@@ -63,6 +64,7 @@ async function purgeUser(ctx, userId) {
   }
   const ids = videos.map((v) => v._id);
   await purgeUserPictures(db, storage, userId).catch(() => {});
+  await purgeJobData(db, userId, storage).catch(() => {});
   const follows = await db.collection('follows').find({ $or: [{ followerId: userId }, { followingId: userId }] }).toArray();
   for (const f of follows) {
     if (f.followerId === userId) await db.collection('users').updateOne({ _id: f.followingId }, { $inc: { followersCount: -1 } });

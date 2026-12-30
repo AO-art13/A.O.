@@ -7,7 +7,17 @@
 const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
 
 function getPath(obj, path) {
-  return path.split('.').reduce((o, k) => (o == null ? undefined : o[k]), obj);
+  // Wie MongoDB: ein Pfad durch ein Array (z.B. "images.publicId") liefert die Werte aller Elemente
+  const walk = (o, keys) => {
+    if (o == null) return undefined;
+    if (!keys.length) return o;
+    if (Array.isArray(o) && !/^\d+$/.test(keys[0])) {
+      const vals = o.map((x) => walk(x, keys)).flat().filter((x) => x !== undefined);
+      return vals.length ? vals : undefined;
+    }
+    return walk(o[keys[0]], keys.slice(1));
+  };
+  return walk(obj, path.split('.'));
 }
 
 function setPath(obj, path, value) {

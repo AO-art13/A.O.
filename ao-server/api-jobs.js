@@ -1153,7 +1153,20 @@ function yearsOf(experiences) {
 }
 
 // Aufraeumen beim Loeschen eines Kontos
-export async function purgeJobData(db, userId) {
+export async function purgeJobData(db, userId, storage = null) {
+  // Hochgeladene Unterlagen (Lebenslauf, Zeugnisse, Logo, Stellenbild) mit dem Konto loeschen; geteilte Dateien bleiben (media-gc.js)
+  if (storage) {
+    try {
+      const gone = [];
+      const sk = await db.collection('seekers').findOne({ _id: userId });
+      if (sk) gone.push(sk.cv, ...(sk.documents || []));
+      const em = await db.collection('employers').findOne({ _id: userId });
+      if (em) gone.push(em.logo);
+      for (const j of await db.collection('jobs').find({ employerId: userId }).toArray()) gone.push(j.image);
+      for (const a of await db.collection('applications').find({ applicantId: userId }).toArray()) gone.push(...(a.files || []));
+      for (const f of gone) if (f && f.publicId) await storage.destroy(f.publicId, f.resourceType || 'raw');
+    } catch { /* Aufraeumen ist ein Zusatz */ }
+  }
   await Promise.all([
     db.collection('seekers').deleteOne({ _id: userId }),
     db.collection('employers').deleteOne({ _id: userId }),

@@ -31,6 +31,7 @@ function cloudinarySignature(params, secret) {
 const resourceTypeFor = (kind) => (kind === 'image' ? 'image' : kind === 'file' ? 'raw' : 'video');
 
 export function createStorage({ cloudinaryUrl, localDir, publicBaseUrl }) {
+  let gcDb = null;   // gesetzt von media-gc.js: dann wird "loeschen" nur vorgemerkt
   const cloud = parseCloudinaryUrl(cloudinaryUrl);
   const useLocal = !cloud && !!localDir;
   if (useLocal) fs.mkdirSync(localDir, { recursive: true });
@@ -79,8 +80,19 @@ export function createStorage({ cloudinaryUrl, localDir, publicBaseUrl }) {
       throw new HttpError(503, 'Der Datei-Speicher ist noch nicht eingerichtet.');
     },
 
-    // Datei endgueltig loeschen (Fehler werden nur protokolliert)
+    attachGc(db) { gcDb = db; },
+
+    // Datei zum Loeschen vormerken; wirklich geloescht wird sie spaeter, wenn sie nirgends mehr verwendet wird (media-gc.js)
     async destroy(publicId, resourceType) {
+      if (!publicId) return;
+      if (gcDb) {
+        try { await gcDb.collection('media_gc').updateOne({ _id: String(publicId) }, { $set: { resourceType: resourceType || null, at: new Date().toISOString() } }, { upsert: true }); return; } catch { /* dann direkt loeschen */ }
+      }
+      return this.destroyNow(publicId, resourceType);
+    },
+
+    // Datei endgueltig loeschen (Fehler werden nur protokolliert)
+    async destroyNow(publicId, resourceType) {
       if (!publicId) return;
       try {
         if (cloud && publicId.startsWith('ao/')) {
