@@ -174,12 +174,21 @@ export function slugifyUsername(name) {
   return base.length >= 3 ? base : (base + 'user').slice(0, 18);
 }
 
+// Reservierte Benutzernamen (Verwechslungsgefahr mit dem Team) und der Name des Betreibers, sobald dessen Konto feststeht
+const RESERVED_NAMES = new Set(['admin', 'administrator', 'support', 'moderator', 'moderation', 'staff', 'team', 'official', 'system', 'root', 'owner', 'ao', 'a.o', 'a.o.', 'ao_team', 'ao_support', 'ao_admin', 'ao.team', 'ao.support', 'security', 'help', 'service', 'info', 'noreply', 'postmaster', 'webmaster']);
+export const ownerGuard = { name: String(process.env.OWNER_USERNAME || 'berhanor').toLowerCase(), id: process.env.OWNER_ID || null };
+export function usernameReserved(name, userId = null) {
+  const n = String(name || '').toLowerCase().replace(/^@/, '');
+  if (RESERVED_NAMES.has(n)) return true;
+  return n === ownerGuard.name && !!ownerGuard.id && userId !== ownerGuard.id;
+}
+
 export async function uniqueUsername(db, name) {
   const base = slugifyUsername(name);
   let candidate = base;
   for (let i = 0; i < 50; i++) {
     const taken = await db.collection('users').findOne({ usernameLower: candidate.toLowerCase() }, { projection: { _id: 1 } });
-    if (!taken) return candidate;
+    if (!taken && !usernameReserved(candidate)) return candidate;
     candidate = base + Math.floor(100 + Math.random() * 9900);
   }
   return base + Date.now().toString(36);

@@ -2,7 +2,7 @@
 //  Anmeldung: Google, E-Mail/Passwort, Sitzungen, Passwort
 // ─────────────────────────────────────────────────────────────
 import crypto from 'crypto';
-import { now, newId, fail, signJwt, hashPassword, checkPassword, str, rateLimit } from './core.js';
+import { now, newId, fail, signJwt, hashPasswordAsync, checkPasswordAsync, str, rateLimit } from './core.js';
 import { verifyGoogleIdToken, verifyFirebasePhoneToken } from './google.js';
 import { defaultSettings, privateUser, uniqueUsername, MIN_AGE, PARENT_AGE, parseBirthDate } from './model.js';
 import { syncMainGroup } from './maingroups.js';
@@ -54,6 +54,21 @@ async function sendVerification(db, user, lang) {
 }
 
 const TOKEN_TTL = 90 * 24 * 3600; // 90 Tage
+const loginFails = new Map();
+const MAX_SESSIONS = 25;           // aeltere Sitzungen werden beendet, damit Konten nicht unbegrenzt Sitzungen sammeln
+
+// Haeufige Passwoerter (Auszug der am meisten benutzten) – diese werden abgelehnt
+const COMMON_PASSWORDS = new Set(['password', 'passwort', '12345678', '123456789', '1234567890', 'qwertzui', 'qwertyui', 'qwerty123', 'abcd1234', 'password1', 'password123', 'passwort1', 'passwort123',
+  'iloveyou', '11111111', '00000000', '87654321', 'letmein1', 'welcome1', 'admin123', 'administrator', 'football', 'baseball', 'monkey123', 'dragon123', 'sunshine', 'princess', 'master123', 'hallo1234', 'test1234', 'allahallah', 'bismillah', 'muhammad', 'ao123456', 'abc12345', 'aaaaaaaa', 'qazwsxedc', '1q2w3e4r', '1qaz2wsx', 'zaq12wsx', 'passw0rd', 'p@ssw0rd', 'p@ssword', 'changeme', 'trustno1']);
+export function checkPasswordStrength(password, email = '') {
+  const pw = String(password);
+  const low = pw.toLowerCase();
+  if (COMMON_PASSWORDS.has(low)) fail(400, 'Dieses Passwort ist zu bekannt und unsicher. Bitte wähle ein anderes.');
+  if (/^(.)\1+$/.test(pw)) fail(400, 'Das Passwort darf nicht nur aus einem wiederholten Zeichen bestehen.');
+  if (new Set(pw).size < 4) fail(400, 'Das Passwort ist zu einfach. Bitte verwende mehr verschiedene Zeichen.');
+  const local = String(email).split('@')[0].toLowerCase();
+  if (local.length >= 4 && low.includes(local)) fail(400, 'Das Passwort darf deine E-Mail-Adresse nicht enthalten.');
+}
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 function describeDevice(ua) {
@@ -73,6 +88,9 @@ async function createSession(ctx, user) {
   const device = describeDevice(req.headers['user-agent']);
   const session = { _id: newId(), userId: user._id, device: device.label, mobile: device.mobile, createdAt: now(), lastSeenAt: now() };
   await db.collection('sessions').insertOne(session);
+  // Hoechstens MAX_SESSIONS Sitzungen pro Konto: die aeltesten werden beendet
+  const mine = await db.collection('sessions').find({ userId: user._id }).sort({ lastSeenAt: -1 }).toArray();
+  for (const old of mine.slice(MAX_SESSIONS)) await db.collection('sessions').deleteOne({ _id: old._id });
   const token = signJwt({ sub: user._id, sid: session._id }, config.jwtSecret, TOKEN_TTL);
   return { token, user: privateUser(user) };
 }
@@ -125,7 +143,14 @@ export function registerAuthRoutes(r) {
     if (!user && g.email && g.emailVerified) {
       // Bestehendes E-Mail-Konto mit Google verknuepfen
       user = await users.findOne({ emailLower: g.email });
-      if (user) await users.updateOne({ _id: user._id }, { $set: { googleSub: g.sub, emailVerified: true } });
+      if (user && user.googleSub && user.googleSub !== g.sub) fail(409, 'Diese E-Mail-Adresse gehoert zu einem anderen Google-Konto.');
+      if (user) {
+        // Konto war nie per E-Mail bestaetigt: Ein Fremder koennte es mit dieser Adresse vorab angelegt haben ("Pre-Registration").
+        // Darum werden das alte Passwort und alle Sitzungen verworfen, sobald die Adresse ueber Google bewiesen ist.
+        const unproven = user.emailVerified === false && user.passwordHash;
+        await users.updateOne({ _id: user._id }, { $set: { googleSub: g.sub, emailVerified: true, ...(unproven ? { passwordHash: null } : {}) } });
+        if (unproven) await db.collection('sessions').deleteMany({ userId: user._id });
+      }
     }
     if (!user) {
       user = await createUser(db, { name: g.name || g.email.split('@')[0], email: g.email, googleSub: g.sub, avatarUrl: g.picture, emailVerified: !!g.emailVerified, termsAcceptedAt: now() });
@@ -140,9 +165,11 @@ export function registerAuthRoutes(r) {
   r.post('/api/auth/register', async (ctx) => {
     const { db, body, ip } = ctx;
     rateLimit('auth:' + ip, 20, 60000);
+    rateLimit('reg:' + ip, 12, 3600000);
     const email = str(body.email, { max: 120, min: 3, field: 'E-Mail' }).toLowerCase();
     if (!EMAIL_RE.test(email)) fail(400, 'Bitte eine gueltige E-Mail-Adresse eingeben.');
     const password = str(body.password, { max: 200, min: 8, field: 'Passwort', trim: false });
+    checkPasswordStrength(password, email);
     const name = str(body.name || email.split('@')[0], { max: 60, min: 1, field: 'Name' });
     if (body.acceptTerms !== true) fail(400, 'Bitte akzeptiere die Nutzungsbedingungen und die Datenschutzerklärung.');
     const bd = parseBirthDate(body.birthDate);
@@ -152,7 +179,7 @@ export function registerAuthRoutes(r) {
     const minor = bd.age < PARENT_AGE;
     const parentEmail = minor ? checkParentEmail(body, email) : null;
     if (minor && !mailEnabled()) fail(503, 'Für Konten unter 16 Jahren ist gerade keine Zustimmung der Eltern möglich (E-Mail-Versand nicht eingerichtet).');
-    const user = await createUser(db, { name, email, passwordHash: hashPassword(password), emailVerified: false, birthDate: bd.iso, termsAcceptedAt: now() });
+    const user = await createUser(db, { name, email, passwordHash: await hashPasswordAsync(password), emailVerified: false, birthDate: bd.iso, termsAcceptedAt: now() });
     if (minor) {
       const ok = await requestParentConsent(db, user, parentEmail, mailLang(body));
       if (!ok) {
@@ -179,11 +206,21 @@ export function registerAuthRoutes(r) {
     const { db, body, ip } = ctx;
     rateLimit('auth:' + ip, 20, 60000);
     const email = str(body.email, { max: 120, field: 'E-Mail' }).toLowerCase();
+    // Sperre gegen Passwort-Raten pro Konto (unabhaengig von der IP): nach 8 Fehlversuchen 15 Minuten Pause
+    const lockKey = 'login:' + email;
+    const lock = loginFails.get(lockKey);
+    if (lock && lock.until > Date.now()) fail(429, 'Zu viele falsche Anmeldeversuche. Bitte warte etwa 15 Minuten oder setze dein Passwort zurück.');
     const user = await db.collection('users').findOne({ emailLower: email });
-    if (!user || !checkPassword(String(body.password || ''), user.passwordHash)) {
-      if (user && !user.passwordHash && user.googleSub) fail(401, 'Dieses Konto nutzt Google-Anmeldung. Bitte mit Google anmelden.');
+    const pwOk = await checkPasswordAsync(String(body.password || '').slice(0, 200), user ? user.passwordHash : null);
+    if (!user || !pwOk) {
+      const f = loginFails.get(lockKey) || { n: 0, until: 0 };
+      f.n = f.until && f.until < Date.now() ? 1 : f.n + 1;
+      if (f.n >= 8) { f.until = Date.now() + 15 * 60 * 1000; f.n = 0; }
+      loginFails.set(lockKey, f);
+      if (loginFails.size > 50000) loginFails.delete(loginFails.keys().next().value);
       fail(401, 'E-Mail oder Passwort ist falsch.');
     }
+    loginFails.delete(lockKey);
     await joinMainGroup(db, user);
     return createSession(ctx, user);
   });
@@ -222,7 +259,7 @@ export function registerAuthRoutes(r) {
     rateLimit('parent-resend:' + ip, 5, 3600000);
     const email = str(body.email, { max: 120, field: 'E-Mail' }).toLowerCase();
     const u = await db.collection('users').findOne({ emailLower: email });
-    if (u && u.parentConsent && u.parentConsent.status === 'pending' && checkPassword(String(body.password || ''), u.passwordHash)) {
+    if (u && u.parentConsent && u.parentConsent.status === 'pending' && await checkPasswordAsync(String(body.password || ''), u.passwordHash)) {
       await requestParentConsent(db, u, u.parentConsent.email, mailLang(body));
     }
     return { ok: true };
@@ -251,9 +288,10 @@ export function registerAuthRoutes(r) {
     const { db, body, ip } = ctx;
     rateLimit('reset-ip:' + ip, 15, 600000);
     const password = str(body.password, { max: 200, min: 8, field: 'Passwort', trim: false });
+    checkPasswordStrength(password);
     const row = await consumeToken(db, body.token, 'reset');
     // Wer den Link aus dem Postfach nutzt, hat die Adresse bewiesen
-    await db.collection('users').updateOne({ _id: row.userId }, { $set: { passwordHash: hashPassword(password), emailVerified: true } });
+    await db.collection('users').updateOne({ _id: row.userId }, { $set: { passwordHash: await hashPasswordAsync(password), emailVerified: true } });
     await db.collection('sessions').deleteMany({ userId: row.userId });
     return { ok: true };
   });
@@ -353,8 +391,9 @@ export function registerAuthRoutes(r) {
     const { db, body, user } = ctx;
     rateLimit('pw:' + user._id, 10, 600000);
     const next = str(body.next, { max: 200, min: 8, field: 'Neues Passwort', trim: false });
-    if (user.passwordHash && !checkPassword(String(body.current || ''), user.passwordHash)) fail(401, 'Das aktuelle Passwort ist falsch.');
-    await db.collection('users').updateOne({ _id: user._id }, { $set: { passwordHash: hashPassword(next) } });
+    if (user.passwordHash && !(await checkPasswordAsync(String(body.current || '').slice(0, 200), user.passwordHash))) fail(401, 'Das aktuelle Passwort ist falsch.');
+    checkPasswordStrength(next, user.email);
+    await db.collection('users').updateOne({ _id: user._id }, { $set: { passwordHash: await hashPasswordAsync(next) } });
     // Alle anderen Sitzungen beenden – Sicherheitsstandard nach Passwortwechsel
     await db.collection('sessions').deleteMany({ userId: user._id, _id: { $ne: ctx.session._id } });
     return { ok: true };

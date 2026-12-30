@@ -256,6 +256,11 @@ function assertCanEnter(user, chat) {
 }
 
 const isAdmin = (m) => !!m && (m.role === 'owner' || m.role === 'admin');
+// In Gruppen duerfen nur Admins Nachrichten anheften/loesen; in Privatchats beide Personen
+async function assertCanPin(db, chatId, me) {
+  const c = await db.collection('chats').findOne({ _id: chatId }, { projection: { type: 1 } });
+  if (c && c.type === 'group' && !isAdmin(me)) fail(403, 'Nur Admins koennen in Gruppen Nachrichten anheften.');
+}
 
 export async function memberCount(db, chatId) {
   return db.collection('memberships').countDocuments({ chatId });
@@ -1002,14 +1007,16 @@ export function registerChatRoutes(r) {
     const { db, user, params } = ctx;
     const msg = await db.collection('messages').findOne({ _id: params.id });
     if (!msg || msg.deletedForAll) fail(404, 'Nachricht nicht gefunden.');
-    await getMembership(db, msg.chatId, user._id);
+    const pinMe = await getMembership(db, msg.chatId, user._id);
+    await assertCanPin(db, msg.chatId, pinMe);
     const sender = msg.senderId ? await db.collection('users').findOne({ _id: msg.senderId }, { projection: { name: 1 } }) : null;
     await db.collection('chats').updateOne({ _id: msg.chatId }, { $set: { pinned: { messageId: msg._id, text: String(msg.text).slice(0, 200), senderName: sender ? sender.name : 'System', pinnedBy: user._id, pinnedAt: now() } } });
     return { ok: true };
   }, { auth: true });
 
   r.delete('/api/chats/:id/pin', async (ctx) => {
-    await getMembership(ctx.db, ctx.params.id, ctx.user._id);
+    const unpinMe = await getMembership(ctx.db, ctx.params.id, ctx.user._id);
+    await assertCanPin(ctx.db, ctx.params.id, unpinMe);
     await ctx.db.collection('chats').updateOne({ _id: ctx.params.id }, { $set: { pinned: null } });
     return { ok: true };
   }, { auth: true });

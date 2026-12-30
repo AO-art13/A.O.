@@ -4,12 +4,14 @@
 // ─────────────────────────────────────────────────────────────
 import { purgeUserPictures } from './api-pictures.js';
 import { purgeJobData } from './api-jobs.js';
-import { isOwner, isMod } from './api-admin.js';
-import { now, newId, fail, str, rateLimit, intParam } from './core.js';
+import { isOwner, isMod, releaseOwner } from './api-admin.js';
+import { now, newId, fail, str, rateLimit, intParam, checkPasswordAsync } from './core.js';
 import { requestParentConsent } from './api-auth.js';
 import { mailEnabled, sendMail, siteUrl, jobMailHtml } from './mailer.js';
 import { syncMainGroup } from './maingroups.js';
-import { userCard, privateUser, mergeSettings, sanitizeSettings, isOnline, USERNAME_RE, searchRegex, MIN_AGE, PARENT_AGE, parseBirthDate } from './model.js';
+import { userCard, privateUser, mergeSettings, sanitizeSettings, isOnline, USERNAME_RE, searchRegex, MIN_AGE, PARENT_AGE, parseBirthDate, usernameReserved } from './model.js';
+
+const GENDER_VERSION = process.env.GENDER_VERSION || '2026-12-04-reset1';   // gleich zu GENDER_RESET im Browser (js/gender.js)
 
 // ── Benachrichtigungen ──
 export async function notify(db, recipientId, type, actor, data = {}) {
@@ -143,6 +145,8 @@ export function registerUserRoutes(r) {
     if (body.username !== undefined) {
       const u = str(body.username, { max: 24, min: 3, field: 'Benutzername' }).replace(/^@/, '');
       if (!USERNAME_RE.test(u)) fail(400, 'Benutzername: 3–24 Zeichen, nur Buchstaben, Zahlen, Punkt und Unterstrich.');
+      if (u.toLowerCase() !== user.usernameLower && usernameReserved(u, user._id)) fail(400, 'Dieser Benutzername ist reserviert.');
+      rateLimit('uname:' + user._id, 6, 86400000);
       const taken = await db.collection('users').findOne({ usernameLower: u.toLowerCase(), _id: { $ne: user._id } });
       if (taken) fail(409, 'Dieser Benutzername ist bereits vergeben.');
       set.username = u;
@@ -157,12 +161,12 @@ export function registerUserRoutes(r) {
     if (body.location !== undefined) set.location = str(body.location, { max: 80, field: 'Ort' });
     if (body.gender !== undefined) {
       const g = ['male', 'female'].includes(body.gender) ? body.gender : null;
-      const ver = body.genderVersion ? str(String(body.genderVersion), { max: 40, field: 'Version' }) : null;
-      // Aenderung nur erlaubt, wenn noch nichts bestaetigt wurde oder eine neue Zuruecksetzungs-Version vorliegt
-      const locked = user.gender && user.genderVersion && (!ver || ver === user.genderVersion);
+      // Aenderung nur erlaubt, solange das Geschlecht noch nicht in der aktuellen Version bestaetigt wurde.
+      // Die Version bestimmt allein der Server (der Browser kann sich keine "neue Version" ausdenken).
+      const locked = !!user.gender && user.genderVersion === GENDER_VERSION;
       if (g && !locked) {
         set.gender = g;
-        set.genderVersion = ver || 'v1';
+        set.genderVersion = GENDER_VERSION;
         if (g === 'female') {
           const cur = mergeSettings(user.settings);
           cur.privacy.profileVisibility = 'private';   // Frauen starten automatisch privat
@@ -385,9 +389,13 @@ export function registerUserRoutes(r) {
   // Konto endgueltig loeschen
   r.delete('/api/users/me', async (ctx) => {
     const { db, user, body, storage } = ctx;
+    rateLimit('delacc:' + user._id, 8, 3600000);
     if (String(body.confirm || '').trim().toLowerCase() !== String(user.username).toLowerCase()) {
       fail(400, 'Zur Bestaetigung bitte deinen Benutzernamen eingeben.');
     }
+    // Wer ein Passwort hat, muss es zur Bestaetigung eingeben (ein gestohlenes Anmelde-Token reicht nicht zum Loeschen)
+    if (user.passwordHash && !(await checkPasswordAsync(String(body.password || '').slice(0, 200), user.passwordHash))) fail(401, 'Das Passwort ist falsch.');
+    if (isOwner(user)) await releaseOwner(db);
     const videos = await db.collection('videos').find({ authorId: user._id }).toArray();
     for (const v of videos) {
       await storage.destroy(v.mediaPublicId, v.resourceType);

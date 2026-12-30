@@ -10,12 +10,35 @@ import { removePicture, purgeUserPictures } from './api-pictures.js';
 import { now, newId, fail, str, bool, intParam } from './core.js';
 import { corsHeaders } from './core.js';
 import { streamBackup } from './backup.js';
-import { userCard, searchRegex, ONLINE_WINDOW_MS } from './model.js';
+import { userCard, searchRegex, ONLINE_WINDOW_MS, ownerGuard } from './model.js';
 import { removeFromWomenChats } from './api-verify.js';
 
 const OWNER = String(process.env.OWNER_USERNAME || 'berhanor').toLowerCase();
-const OWNER_ID = process.env.OWNER_ID || '';   // optional: zusaetzlich an die feste Konto-ID binden
-export const isOwner = (u) => !!u && String(u.usernameLower || u.username || '').toLowerCase() === OWNER && (!OWNER_ID || u._id === OWNER_ID);
+// Der Betreiber wird an die Konto-ID gebunden (nicht nur an den Namen): Wer spaeter den Benutzernamen bekommt, wird dadurch nie Betreiber.
+// Feste ID per OWNER_ID; sonst wird die ID beim ersten Start gemerkt (Sammlung "meta", Eintrag "owner").
+let ownerDb = null;
+export async function initOwner(db) {
+  ownerDb = db;
+  if (ownerGuard.id) return;
+  const meta = await db.collection('meta').findOne({ _id: 'owner' });
+  if (meta && meta.userId && await db.collection('users').findOne({ _id: meta.userId }, { projection: { _id: 1 } })) { ownerGuard.id = meta.userId; return; }
+  const u = await db.collection('users').findOne({ usernameLower: OWNER }, { projection: { _id: 1 } });
+  if (u) { ownerGuard.id = u._id; await db.collection('meta').updateOne({ _id: 'owner' }, { $set: { userId: u._id, at: now() } }, { upsert: true }); }
+}
+/** Konto des Betreibers wurde geloescht: Bindung loesen, damit sich der Betreiber neu anmelden kann */
+export async function releaseOwner(db) {
+  if (!process.env.OWNER_ID) ownerGuard.id = null;
+  await db.collection('meta').deleteOne({ _id: 'owner' }).catch(() => {});
+}
+export const isOwner = (u) => {
+  if (!u) return false;
+  if (ownerGuard.id) return u._id === ownerGuard.id;
+  // Noch keine feste Bindung (Betreiber hat sich noch nicht angemeldet): erster Treffer auf den Namen wird gebunden
+  if (String(u.usernameLower || u.username || '').toLowerCase() !== OWNER) return false;
+  ownerGuard.id = u._id;
+  if (ownerDb) ownerDb.collection('meta').updateOne({ _id: 'owner' }, { $set: { userId: u._id, at: now() } }, { upsert: true }).catch(() => {});
+  return true;
+};
 
 function owner(ctx) {
   if (!isOwner(ctx.user)) fail(403, 'Nur der Betreiber hat Zugriff.');
@@ -104,7 +127,7 @@ export function registerAdminRoutes(r) {
     const me = owner(ctx);
     const { db, res } = ctx;
     const name = `ao-backup-${new Date().toISOString().slice(0, 10)}.ndjson.gz`;
-    res.writeHead(200, { ...corsHeaders(), 'Content-Type': 'application/gzip', 'Content-Disposition': `attachment; filename="${name}"`, 'Cache-Control': 'no-store' });
+    res.writeHead(200, { ...corsHeaders(res), 'Content-Type': 'application/gzip', 'Content-Disposition': `attachment; filename="${name}"`, 'Cache-Control': 'no-store' });
     const gz = zlib.createGzip();
     gz.pipe(res);
     try {

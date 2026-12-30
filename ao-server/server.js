@@ -13,7 +13,7 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
-import { Router, HttpError, sendJson, sendCorsPreflight, corsHeaders, readJson, verifyJwt, clientIp, now } from './core.js';
+import { Router, HttpError, sendJson, sendCorsPreflight, corsHeaders, readJson, verifyJwt, clientIp, rateLimit, now } from './core.js';
 import { MemoryDb } from './memdb.js';
 import { createStorage } from './storage.js';
 import { registerAuthRoutes } from './api-auth.js';
@@ -22,7 +22,7 @@ import { registerUserRoutes } from './api-users.js';
 import { registerVideoRoutes } from './api-videos.js';
 import { registerChatRoutes, ensureSystemGroups } from './api-chats.js';
 import { migrateMainGroups } from './maingroups.js';
-import { registerAdminRoutes } from './api-admin.js';
+import { registerAdminRoutes, initOwner } from './api-admin.js';
 import { registerShopRoutes } from './api-shop.js';
 import { registerJobRoutes, prepareJobs, JOB_INDEXES } from './api-jobs.js';
 import { registerMeetingRoutes } from './api-meetings.js';
@@ -104,6 +104,7 @@ async function main() {
   prepareJobs(db).catch((e) => console.warn('Jobboerse-Vorbereitung:', e.message));
   config.jwtSecret = await loadJwtSecret(db);
   config.dbKind = dbKind;
+  await initOwner(db);
   await ensureSystemGroups(db);
   await migrateMainGroups(db);
   await ensureChallengeGroups(db);
@@ -148,7 +149,7 @@ async function main() {
     const session = await db.collection('sessions').findOne({ _id: payload.sid, userId: payload.sub });
     if (!session) return {};
     const user = await db.collection('users').findOne({ _id: payload.sub });
-    if (!user) return {};
+    if (!user || user.suspended) return {};
     // "Zuletzt online" hoechstens alle 45 Sekunden schreiben
     const last = lastSeenWrites.get(session._id) || 0;
     if (Date.now() - last > 45000) {
@@ -167,16 +168,20 @@ async function main() {
     const stat = fs.statSync(file);
     const ext = path.extname(file).slice(1).toLowerCase();
     const types = { mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', ogg: 'audio/ogg', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp' };
+    // Unbekannte Endungen werden nie im Browser angezeigt, sondern nur als Download ausgeliefert
     const type = types[ext] || 'application/octet-stream';
-    const range = /bytes=(\d*)-(\d*)/.exec(req.headers.range || '');
-    if (range) {
-      const start = range[1] ? parseInt(range[1], 10) : 0;
-      const end = range[2] ? Math.min(parseInt(range[2], 10), stat.size - 1) : stat.size - 1;
-      res.writeHead(206, { ...corsHeaders(), 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${start}-${end}/${stat.size}`, 'Content-Length': end - start + 1 });
-      fs.createReadStream(file, { start, end }).pipe(res);
+    const base = { ...corsHeaders(res), 'Content-Type': type, 'Accept-Ranges': 'bytes', ...(types[ext] ? {} : { 'Content-Disposition': 'attachment' }) };
+    const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+    if (range && (range[1] || range[2])) {
+      let start = range[1] ? parseInt(range[1], 10) : Math.max(0, stat.size - parseInt(range[2], 10));
+      let end = range[1] && range[2] ? Math.min(parseInt(range[2], 10), stat.size - 1) : stat.size - 1;
+      if (!range[1]) end = stat.size - 1;
+      if (!(start <= end) || start >= stat.size) { res.writeHead(416, { ...base, 'Content-Range': `bytes */${stat.size}` }); res.end(); return; }
+      res.writeHead(206, { ...base, 'Content-Range': `bytes ${start}-${end}/${stat.size}`, 'Content-Length': end - start + 1 });
+      fs.createReadStream(file, { start, end }).on('error', () => res.destroy()).pipe(res);
     } else {
-      res.writeHead(200, { ...corsHeaders(), 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Content-Length': stat.size, 'Cache-Control': 'public, max-age=86400' });
-      fs.createReadStream(file).pipe(res);
+      res.writeHead(200, { ...base, 'Content-Length': stat.size, 'Cache-Control': 'public, max-age=86400' });
+      fs.createReadStream(file).on('error', () => res.destroy()).pipe(res);
     }
   }
 
@@ -197,9 +202,14 @@ async function main() {
         return;
       }
 
+      // Grobe Flut-Bremse pro Adresse (Lesen grosszuegig, Schreiben strenger); feinere Grenzen setzen die einzelnen Routen
+      const ipKey = clientIp(req);
+      rateLimit('g:' + ipKey, 2400, 60000);
+      if (req.method !== 'GET' && req.method !== 'HEAD') rateLimit('gw:' + ipKey, 600, 60000);
       const found = router.match(req.method, pathname);
       if (found && found.route) traceName = found.route.pattern;
       if (!found) { sendJson(res, 404, { message: 'Nicht gefunden.' }); return; }
+      if (found.badRequest) { sendJson(res, 400, { message: 'Ungueltige Anfrage.' }); return; }
       if (found.methodNotAllowed) { sendJson(res, 405, { message: 'Methode nicht erlaubt.' }); return; }
 
       const { user, session } = await authenticate(req);
@@ -236,6 +246,11 @@ async function main() {
     }
   });
 
+  // Schutz vor langsamen/haengenden Verbindungen (Slowloris) und uebergrossen Kopfzeilen
+  server.headersTimeout = 20000;
+  server.requestTimeout = 15 * 60 * 1000;   // Uploads im lokalen Modus koennen laenger dauern
+  server.keepAliveTimeout = 65000;
+  server.maxHeadersCount = 60;
   server.listen(PORT, () => console.log(`A.O. API laeuft auf Port ${PORT}`));
   return server;
 }

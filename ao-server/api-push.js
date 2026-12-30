@@ -7,6 +7,9 @@ import { createRequire } from 'node:module';
 const webpush = createRequire(import.meta.url)('web-push');
 import { now, newId, fail, rateLimit } from './core.js';
 
+// Bekannte Push-Dienste (Chrome/Edge/Android, Firefox, Safari/Apple, Windows)
+const PUSH_HOSTS = [/^(fcm|android)\.googleapis\.com$/, /(^|\.)push\.services\.mozilla\.com$/, /(^|\.)push\.apple\.com$/, /(^|\.)notify\.windows\.com$/, /^jmt17\.google\.com$/];
+
 let ready = null;
 async function init(db) {
   if (ready) return ready;
@@ -50,7 +53,11 @@ export function registerPushRoutes(r) {
     const { db, user, body } = ctx;
     rateLimit('push:' + user._id, 30, 600000);
     const sub = body && body.subscription;
-    if (!sub || typeof sub.endpoint !== 'string' || !/^https:\/\//.test(sub.endpoint) || !sub.keys || !sub.keys.p256dh || !sub.keys.auth) fail(400, 'Ungueltiges Push-Abo.');
+    if (!sub || typeof sub.endpoint !== 'string' || sub.endpoint.length > 600 || !sub.keys || typeof sub.keys.p256dh !== 'string' || typeof sub.keys.auth !== 'string' || sub.keys.p256dh.length > 200 || sub.keys.auth.length > 100) fail(400, 'Ungueltiges Push-Abo.');
+    // Nur echte Push-Dienste der Browser-Hersteller zulassen (sonst koennte der Server zu beliebigen Adressen "pushen" = SSRF)
+    let epHost = '';
+    try { const u = new URL(sub.endpoint); if (u.protocol === 'https:' && !u.username && !u.password && (!u.port || u.port === '443')) epHost = u.hostname.toLowerCase(); } catch { /* ungueltig */ }
+    if (!PUSH_HOSTS.some((re) => re.test(epHost))) fail(400, 'Ungueltiges Push-Abo.');
     await db.collection('pushSubs').deleteMany({ endpoint: sub.endpoint });
     await db.collection('pushSubs').insertOne({ _id: newId(), userId: user._id, endpoint: sub.endpoint, keys: { p256dh: String(sub.keys.p256dh), auth: String(sub.keys.auth) }, createdAt: now() });
     return { ok: true };

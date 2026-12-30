@@ -103,7 +103,7 @@ const card = (s, u) => ({
 });
 
 function binary(res, buf, type = 'application/octet-stream') {
-  res.writeHead(200, { ...corsHeaders(), 'Content-Type': type, 'Content-Length': buf.length, 'Cache-Control': 'no-store' });
+  res.writeHead(200, { ...corsHeaders(res), 'Content-Type': type, 'Content-Length': buf.length, 'Cache-Control': 'no-store' });
   res.end(buf);
 }
 
