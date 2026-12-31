@@ -216,6 +216,17 @@ export function registerSocialRoutes(r) {
     return { ok: true };
   }, { auth: true });
 
+  // Wer hat meine Story gesehen? Nur der Autor, neueste zuerst
+  r.get('/api/stories/:id/viewers', async (ctx) => {
+    const { db, user } = ctx;
+    const s = await db.collection('stories').findOne({ _id: ctx.params.id });
+    if (!s) fail(404, 'Story nicht gefunden.');
+    if (s.authorId !== user._id) fail(403, 'Nur du siehst, wer deine Story gesehen hat.');
+    const ids = [...(s.viewers || [])].reverse();
+    const map = await loadUsersMap(db, ids);
+    return { viewers: ids.map((id) => map.get(id)).filter(Boolean).map((u) => userCard(u)), total: ids.length };
+  }, { auth: true });
+
   r.post('/api/stories/:id/view', async (ctx) => {
     const s = await ctx.db.collection('stories').findOne({ _id: ctx.params.id });
     if (!s) return { ok: true };
