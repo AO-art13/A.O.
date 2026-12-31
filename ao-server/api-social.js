@@ -11,6 +11,42 @@ import { userCard } from './model.js';
 import { isOwner, isMod } from './api-admin.js';
 
 const STORY_TTL_MS = 24 * 3600 * 1000;
+const TEXT_COLORS = ['#ffffff', '#111111', '#f5c542', '#ff6b6b', '#7ee081', '#6cb8ff', '#c9a7ff'];
+const TEXT_POS = ['top', 'middle', 'bottom'];
+const isHttpUrl = (u) => { try { const x = new URL(u); return x.protocol === 'https:' || x.protocol === 'http:'; } catch { return false; } };
+
+// Text-Ebenen, Link und Sound einer Story pruefen; der Sound kommt immer aus der Datenbank (nur eigene Poem/Quran-Beitraege)
+async function storyExtras(db, user, body, keep = {}) {
+  const out = {};
+  if ('texts' in body) {
+    const arr = Array.isArray(body.texts) ? body.texts.slice(0, 4) : [];
+    out.texts = arr.map((t) => ({
+      text: str((t && t.text) || '', { max: 140, field: 'Text' }).trim(),
+      color: oneOf(t && t.color, TEXT_COLORS, '#ffffff'),
+      pos: oneOf(t && t.pos, TEXT_POS, 'bottom'),
+      size: oneOf(t && t.size, ['s', 'm', 'l'], 'm')
+    })).filter((t) => t.text);
+  }
+  if ('link' in body) {
+    const l = body.link;
+    if (!l || !l.url) out.link = null;
+    else {
+      const url = String(l.url).trim().slice(0, 500);
+      if (!isHttpUrl(url)) fail(400, 'Der Link muss mit http:// oder https:// beginnen.');
+      out.link = { url, label: str(l.label || '', { max: 40, field: 'Link-Name' }).trim() };
+    }
+  }
+  if ('soundId' in body) {
+    if (!body.soundId) out.sound = null;
+    else {
+      const v = await db.collection('videos').findOne({ _id: String(body.soundId), authorId: user._id, kind: 'nasheed' });
+      if (!v || !v.mediaUrl) fail(404, 'Dieser Sound wurde nicht gefunden. Du kannst nur eigene Poem- und Quran-Beitraege nutzen.');
+      out.sound = { id: v._id, title: String(v.title || '').slice(0, 80), url: v.mediaUrl };
+    }
+  }
+  return { ...keep, ...out };
+}
+const extrasOut = (s) => ({ texts: s.texts || [], link: s.link || null, sound: s.sound || null });
 const CALL_RING_MS = 45 * 1000;
 const iso = (ms) => new Date(ms).toISOString();
 
@@ -89,6 +125,9 @@ export function registerSocialRoutes(r) {
       caption: str(body.caption || '', { max: 200, field: 'Text' }), createdAt: now(), expiresAt: iso(Date.now() + STORY_TTL_MS), viewers: [],
       archive: body.archive !== false     // in der privaten Galerie behalten (Standard)
     };
+    Object.assign(story, await storyExtras(db, user, body));
+    // Nur in die private Galerie legen (nicht als Story zeigen)
+    if (body.private === true) { story.archive = true; story.expiresAt = iso(Date.now() - 1000); }
     await db.collection('stories').insertOne(story);
     return { id: story._id };
   }, { auth: true });
@@ -110,7 +149,7 @@ export function registerSocialRoutes(r) {
       const g = groups.get(a._id);
       const seen = (s.viewers || []).includes(user._id);
       if (!seen) g.allSeen = false;
-      g.items.push({ id: s._id, media: s.media, caption: s.caption, createdAt: s.createdAt, expiresAt: s.expiresAt, seen, views: a._id === user._id ? (s.viewers || []).length : undefined });
+      g.items.push({ id: s._id, media: s.media, caption: s.caption, createdAt: s.createdAt, expiresAt: s.expiresAt, seen, ...extrasOut(s), views: a._id === user._id ? (s.viewers || []).length : undefined });
     }
     const out = [...groups.values()].sort((a, b) => (a.author.id === user._id ? -1 : b.author.id === user._id ? 1 : (a.allSeen - b.allSeen)));
     // Abgelaufene Stories nebenbei aufraeumen
@@ -128,9 +167,21 @@ export function registerSocialRoutes(r) {
     const list = await db.collection('stories').find(q).sort({ createdAt: -1 }).limit(limit).toArray();
     const nowIso = now();
     return {
-      items: list.map((s) => ({ id: s._id, media: s.media, caption: s.caption, createdAt: s.createdAt, expiresAt: s.expiresAt, live: s.expiresAt > nowIso, views: (s.viewers || []).length })),
+      items: list.map((s) => ({ id: s._id, media: s.media, caption: s.caption, createdAt: s.createdAt, expiresAt: s.expiresAt, live: s.expiresAt > nowIso, views: (s.viewers || []).length, ...extrasOut(s) })),
       hasMore: list.length === limit, cursor: list.length ? list[list.length - 1].createdAt : ''
     };
+  }, { auth: true });
+
+  // Eigene Story / Galerie-Eintrag bearbeiten: Text, Text-Ebenen, Link, Sound
+  r.patch('/api/stories/:id', async (ctx) => {
+    const { db, user, body } = ctx;
+    rateLimit('story-edit:' + user._id, 120, 3600000);
+    const s = await db.collection('stories').findOne({ _id: ctx.params.id });
+    if (!s || s.authorId !== user._id) fail(404, 'Story nicht gefunden.');
+    const set = await storyExtras(db, user, body);
+    if ('caption' in body) set.caption = str(body.caption || '', { max: 200, field: 'Text' });
+    if (Object.keys(set).length) await db.collection('stories').updateOne({ _id: s._id }, { $set: set });
+    return { ok: true };
   }, { auth: true });
 
   // Aus der Galerie noch einmal fuer 24 Stunden teilen
