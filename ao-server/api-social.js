@@ -19,7 +19,7 @@ const isHttpUrl = (u) => { try { const x = new URL(u); return x.protocol === 'ht
 async function storyExtras(db, user, body, keep = {}) {
   const out = {};
   if ('texts' in body) {
-    const arr = Array.isArray(body.texts) ? body.texts.slice(0, 8) : [];
+    const arr = Array.isArray(body.texts) ? body.texts.slice(0, 12) : [];
     const num = (v, lo, hi, d) => { const n = Number(v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n * 100) / 100)) : d; };
     out.texts = arr.map((t) => {
       const item = {
@@ -27,8 +27,10 @@ async function storyExtras(db, user, body, keep = {}) {
         color: oneOf(t && t.color, TEXT_COLORS, '#ffffff'),
         pos: oneOf(t && t.pos, TEXT_POS, 'middle'),
         size: oneOf(t && t.size, ['s', 'm', 'l'], 'm'),
-        x: num(t && t.x, 0, 100, 50), y: num(t && t.y, 0, 100, 50), scale: num(t && t.scale, 0.4, 4, 1)
+        x: num(t && t.x, 0, 100, 50), y: num(t && t.y, 0, 100, 50), scale: num(t && t.scale, 0.4, 4, 1),
+        rot: num(t && t.rot, -360, 360, 0)
       };
+      if (t && t.emoji === true) item.emoji = true;
       if (t && t.url) {
         const url = String(t.url).trim().slice(0, 500);
         if (!isHttpUrl(url)) fail(400, 'Der Link muss mit http:// oder https:// beginnen.');
