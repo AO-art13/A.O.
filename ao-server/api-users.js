@@ -73,17 +73,28 @@ export async function canViewProfile(db, viewer, owner) {
   return false;
 }
 
-async function profileStats(db, userId, includePrivate) {
+async function profileStats(db, userId, includePrivate, showLikes = false) {
   const query = { authorId: userId };
   if (!includePrivate) query.visibility = 'public';
-  const list = await db.collection('videos').find(query, { projection: { kind: 1, views: 1, adViews: 1, likes: 1 } }).toArray();
+  const list = await db.collection('videos').find(query, { projection: { kind: 1, format: 1, views: 1, adViews: 1, likes: 1 } }).toArray();
   const stats = { videos: 0, nasheeds: 0, views: 0, adViews: 0, likes: 0 };
+  const tabs = { videos: 0, shorts: 0, nasheeds: 0 };
   list.forEach((v) => {
     if (v.kind === 'nasheed') stats.nasheeds++; else stats.videos++;
     stats.views += v.views || 0;
     stats.adViews += v.adViews || 0;
     stats.likes += v.likes || 0;
+    if (v.kind === 'nasheed') tabs.nasheeds++;
+    else if (v.kind === 'video' && v.format === 'short') tabs.shorts++;
+    else if ((v.kind === 'video' || v.kind === 'image') && v.format !== 'short') tabs.videos++;
   });
+  // Weitere Reiter: Bilder, Reposts, Likes (Likes nur, wenn sie sichtbar sind)
+  const pq = { authorId: userId }; if (!includePrivate) { pq.visibility = 'public'; pq.womenOnly = { $ne: true }; }
+  const count = async (col, q) => { try { const c = db.collection(col); return typeof c.countDocuments === 'function' ? await c.countDocuments(q) : (await c.find(q).toArray()).length; } catch { return 0; } };
+  tabs.pictures = await count('pictures', pq);
+  tabs.reposts = (await count('reposts', { userId })) + (await count('pic_reposts', { userId }));
+  tabs.likes = includePrivate || showLikes ? await count('reactions', { userId, value: 1 }) : null;
+  stats.tabs = tabs;
   return stats;
 }
 
@@ -113,7 +124,7 @@ export function registerUserRoutes(r) {
         followingCount: owner.followingCount || 0,
         visibility: settings.privacy.profileVisibility,
         showLikes: settings.privacy.showLikes,
-        stats: canView ? await profileStats(db, owner._id, isSelf) : null
+        stats: canView ? await profileStats(db, owner._id, isSelf, settings.privacy.showLikes !== false) : null
       },
       relation: {
         isSelf,
