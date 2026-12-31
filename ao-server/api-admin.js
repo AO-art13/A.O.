@@ -7,6 +7,7 @@
 import { restrictionOf, systemMessage } from './api-chats.js';
 import zlib from 'zlib';
 import { removePicture, purgeUserPictures } from './api-pictures.js';
+import { moderationNotice, EMERGENCY_STRIKES_FOR_BAN, EMERGENCY_BAN_MS } from './api-reports.js';
 import { now, newId, fail, str, bool, intParam } from './core.js';
 import { corsHeaders } from './core.js';
 import { streamBackup } from './backup.js';
@@ -180,7 +181,8 @@ export function registerAdminRoutes(r) {
     const groups = new Map();
     for (const x of rows) {
       const k = x.type + ':' + x.targetId;
-      const g = groups.get(k) || { type: x.type, targetId: x.targetId, reporters: new Set(), reasons: {}, notes: [], latestAt: x.createdAt };
+      const g = groups.get(k) || { type: x.type, targetId: x.targetId, reporters: new Set(), reasons: {}, notes: [], latestAt: x.createdAt, emergency: false };
+      if (x.emergency || x.reason === 'emergency') g.emergency = true;
       g.reporters.add(x.reporterId); g.reasons[x.reason] = (g.reasons[x.reason] || 0) + 1; if (x.note && g.notes.length < 5) g.notes.push(x.note);
       groups.set(k, g);
     }
@@ -193,9 +195,9 @@ export function registerAdminRoutes(r) {
       if (g.type === 'piccomment') { const c = await db.collection('pic_comments').findOne({ _id: g.targetId }); if (c) { const a = await db.collection('users').findOne({ _id: c.userId }); target = { text: c.text, author: userCard(a) }; } }
       if (g.type === 'user') { const u = await db.collection('users').findOne({ _id: g.targetId }); if (u) target = { author: userCard(u), suspended: !!u.suspended }; }
       if (g.type === 'group') { const c = await db.collection('chats').findOne({ _id: g.targetId }); if (c) { const a = c.ownerId ? await db.collection('users').findOne({ _id: c.ownerId }) : null; target = { title: c.name, text: c.description || '', author: a ? userCard(a) : null }; } }
-      items.push({ type: g.type, targetId: g.targetId, count: g.reporters.size, reasons: g.reasons, notes: g.notes, latestAt: g.latestAt, target });
+      items.push({ type: g.type, targetId: g.targetId, emergency: g.emergency, count: g.reporters.size, reasons: g.reasons, notes: g.notes, latestAt: g.latestAt, target });
     }
-    items.sort((a, b) => (b.target && b.target.underReview ? 1 : 0) - (a.target && a.target.underReview ? 1 : 0) || b.count - a.count);
+    items.sort((a, b) => (b.emergency ? 1 : 0) - (a.emergency ? 1 : 0) || (b.target && b.target.underReview ? 1 : 0) - (a.target && a.target.underReview ? 1 : 0) || b.count - a.count);
     return { items };
   }, { auth: true });
 
@@ -205,6 +207,14 @@ export function registerAdminRoutes(r) {
     const type = String(body.type || ''), targetId = String(body.targetId || '');
     const action = body.action === 'remove' ? 'remove' : 'dismiss';
     if (!['video', 'comment', 'user', 'group', 'picture', 'piccomment'].includes(type)) fail(400, 'Unbekannte Meldungsart.');
+    // Verfasser fuer die Rueckmeldung merken (vor dem Loeschen)
+    let authorId = null, label = '';
+    if (type === 'video' || type === 'picture') {
+      const t0 = await db.collection(type === 'video' ? 'videos' : 'pictures').findOne({ _id: targetId });
+      if (t0) { authorId = t0.authorId; label = String(t0.title || t0.caption || '').slice(0, 50); }
+    }
+    const openReps = await db.collection('reports').find({ type, targetId, status: 'open' }).toArray();
+    const emergencyReps = openReps.filter((x) => x.emergency || x.reason === 'emergency');
     if (type === 'picture') {
       const v = await db.collection('pictures').findOne({ _id: targetId });
       if (v && action === 'dismiss' && v.underReview) await db.collection('pictures').updateOne({ _id: v._id }, { $set: { underReview: false, visibility: v.prevVisibility || 'public' }, $unset: { prevVisibility: '', reviewAt: '' } });
@@ -238,7 +248,27 @@ export function registerAdminRoutes(r) {
       await db.collection('sessions').deleteMany({ userId: targetId });
     }
     await db.collection('reports').updateMany({ type, targetId, status: 'open' }, { $set: { status: action === 'remove' ? 'actioned' : 'dismissed', resolvedAt: now(), resolvedBy: me._id } });
-    await logAction(db, me, 'report.' + action, targetId, { type });
+    await logAction(db, me, 'report.' + action, targetId, { type, abuse: action === 'dismiss' && body.abuse === true });
+    // Rueckmeldung an den Verfasser
+    if (authorId && emergencyReps.length) {
+      const nm = label ? ' „' + label + '“' : '', nmEn = label ? ' “' + label + '”' : '';
+      if (action === 'dismiss') await moderationNotice(db, authorId, `Wir haben deinen Beitrag${nm} geprüft: Die Notfall-Meldung war unbegründet, der Beitrag ist wieder online.`, `We reviewed your post${nmEn}: the emergency report was unfounded and the post is back online.`);
+      else await moderationNotice(db, authorId, `Dein Beitrag${nm} wurde nach Prüfung entfernt, weil er gegen die Regeln verstößt.`, `Your post${nmEn} was removed after review because it breaks the rules.`);
+    }
+    // Eindeutig absichtlicher Missbrauch: Verwarnung, ab der zweiten Sperre der Notfall-Funktion
+    if (action === 'dismiss' && body.abuse === true) {
+      const reporterIds = [...new Set(emergencyReps.map((x) => x.reporterId))];
+      for (const rid of reporterIds) {
+        const ru = await db.collection('users').findOne({ _id: rid }, { projection: { emergencyStrikes: 1 } });
+        if (!ru) continue;
+        const strikes = (ru.emergencyStrikes || 0) + 1;
+        const set = { emergencyStrikes: strikes };
+        let tail = ' Bei weiterem Missbrauch wird die Notfall-Funktion für dich gesperrt.', tailEn = ' If this happens again, the emergency function will be blocked for you.';
+        if (strikes >= EMERGENCY_STRIKES_FOR_BAN) { set.emergencyBanUntil = new Date(Date.now() + EMERGENCY_BAN_MS).toISOString(); tail = ' Die Notfall-Funktion ist für 30 Tage gesperrt. Weitere Verstöße können zur Sperrung deines Kontos führen.'; tailEn = ' The emergency function is blocked for 30 days. Further violations can lead to your account being suspended.'; }
+        await db.collection('users').updateOne({ _id: rid }, { $set: set });
+        await moderationNotice(db, rid, 'Verwarnung: Deine Notfall-Meldung war eindeutig unbegründet und missbräuchlich. Notfall-Meldungen sind nur für echte Gefahr gedacht.' + tail, 'Warning: your emergency report was clearly unfounded and abusive. Emergency reports are only for real danger.' + tailEn);
+      }
+    }
     return { ok: true };
   }, { auth: true });
 
