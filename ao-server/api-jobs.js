@@ -148,12 +148,15 @@ function salaryOut(j) {
 }
 const isLive = (j, today = todayStr()) => j.status === 'active' && !j.underReview && j.expiresAt > now() && (!j.deadline || j.deadline >= today);
 
+// Zahlen (Aufrufe, Bewerber, Eingestellte) sind oeffentlich nur sichtbar, wenn der Arbeitgeber es erlaubt hat. Aeltere Anzeigen ohne Einstellung zeigen sie weiter.
+const statsOf = (j) => { const s = j.showStats; return s ? { views: !!s.views, applicants: !!s.applicants, hired: !!s.hired } : { views: true, applicants: true, hired: true }; };
 function jobListOut(j, employer, flags = {}) {
+  const st = flags.mine || flags.mod ? { views: true, applicants: true, hired: true } : statsOf(j);
   return {
     id: j._id, title: j.title, category: j.category, type: j.type, mode: j.mode, level: j.level || '', city: j.city, country: j.country,
     summary: j.summary, salary: salaryOut(j), skills: (j.skills || []).slice(0, 5), deadline: j.deadline || '', startDate: j.startDate || '',
     createdAt: j.createdAt, status: j.status, employer: employerOut(employer),
-    views: j.views || 0, applicants: j.applicantsCount || 0, positions: j.positions || 1, hiredCount: j.hiredCount || 0, imageUrl: j.image ? j.image.url : '',
+    views: st.views ? (j.views || 0) : null, applicants: st.applicants ? (j.applicantsCount || 0) : null, positions: j.positions || 1, hiredCount: st.hired ? (j.hiredCount || 0) : null, showStats: statsOf(j), imageUrl: j.image ? j.image.url : '',
     saved: !!flags.saved, applied: flags.applied || null
   };
 }
@@ -162,8 +165,7 @@ function jobDetailOut(j, employer, flags = {}) {
     ...jobListOut(j, employer, flags),
     zip: j.zip || '', hours: j.hours || '', education: j.education || '', description: j.description || '', aboutRole: j.aboutRole || '',
     tasks: j.tasks || [], requirements: j.requirements || [], niceToHave: j.niceToHave || [], benefits: j.benefits || [], skills: j.skills || [],
-    languages: j.languages || [], howToApply: j.howToApply || '', questions: j.questions || [], views: j.views || 0,
-    applicants: j.applicantsCount || 0, expiresAt: j.expiresAt, updatedAt: j.updatedAt, underReview: !!j.underReview,
+    languages: j.languages || [], howToApply: j.howToApply || '', questions: j.questions || [], expiresAt: j.expiresAt, updatedAt: j.updatedAt, underReview: !!j.underReview,
     ...(flags.mine || flags.mod ? { modState: j.modState || 'auto', modReason: j.modReason || '', modNote: j.modNote || '' } : {}),
     employer: employerOut(employer, { full: true }), employerUserId: j.employerId,
     ...(flags.mine ? { salaryRaw: { min: j.salaryMin == null ? null : j.salaryMin, max: j.salaryMax == null ? null : j.salaryMax, period: j.salaryPeriod || 'year', show: !!j.showSalary } } : {})
@@ -206,11 +208,12 @@ function parseJob(body) {
   if (salaryMin == null && salaryMax == null) { salaryMin = null; salaryMax = null; }
   const salaryPeriod = oneOf(body.salaryPeriod, PERIODS, 'year');
   const showSalary = bool(body.showSalary, true);
+  const showStats = { views: bool(body.showStats && body.showStats.views, false), applicants: bool(body.showStats && body.showStats.applicants, false), hired: bool(body.showStats && body.showStats.hired, false) };
   const positions = intParam(body.positions, { min: 1, max: 999, fallback: 1 });
   const startDate = body.startDate === 'asap' ? 'asap' : day(body.startDate, 'Startdatum');
   const deadline = day(body.deadline, 'Bewerbungsfrist');
   if (deadline && deadline < todayStr()) fail(400, 'Die Bewerbungsfrist liegt in der Vergangenheit.');
-  return { title, category, type, mode, level, education, city, country, zip, summary, description, aboutRole, tasks, requirements, niceToHave, benefits, skills, questions, howToApply, hours, languages, salaryMin, salaryMax, salaryPeriod, showSalary, positions, startDate: startDate || 'asap', deadline };
+  return { title, category, type, mode, level, education, city, country, zip, summary, description, aboutRole, tasks, requirements, niceToHave, benefits, skills, questions, howToApply, hours, languages, salaryMin, salaryMax, salaryPeriod, showSalary, showStats, positions, startDate: startDate || 'asap', deadline };
 }
 
 // ── Bewerberprofil ──
