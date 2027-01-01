@@ -60,17 +60,45 @@ export async function isFollowing(db, followerId, followingId) {
   return !!(await db.collection('follows').findOne({ _id: followerId + ':' + followingId }));
 }
 
+// ── Familie: eine Frau gibt Maenner ihrer Familie frei (nur von der Frau ausgehend, der Mann muss annehmen) ──
+export const familyLink = (db, womanId, manId) => db.collection('family_links').findOne({ womanId, manId });
+export async function hasFamilyAccess(db, viewer, owner) {
+  if (!viewer || !owner || owner.gender !== 'female' || viewer.gender !== 'male') return false;
+  const l = await familyLink(db, owner._id, viewer._id);
+  return !!l && l.status === 'accepted';
+}
+export async function removeFamilyBetween(db, x, y) {
+  await db.collection('family_links').deleteMany({ $or: [{ womanId: x, manId: y }, { womanId: y, manId: x }] });
+  await db.collection('notifications').deleteMany({ type: 'family-request', $or: [{ userId: x, actorId: y }, { userId: y, actorId: x }] });
+}
+
 // Darf der Betrachter die Inhalte dieses Profils sehen?
 export async function canViewProfile(db, viewer, owner) {
   if (viewer && viewer._id === owner._id) return true;
   if (viewer && (isOwner(viewer) || isMod(viewer))) return true;   // Moderations-Team sieht alles
   if (viewer && (owner.blockedIds || []).includes(viewer._id)) return false;
+  if (await hasFamilyAccess(db, viewer, owner)) return true;   // freigegebene Maenner der Familie sehen alles
   const vis = mergeSettings(owner.settings).privacy.profileVisibility;
   // Frauenprofile: fuer Maenner nur sichtbar, wenn die Frau ihr Profil ausdruecklich auf "oeffentlich" gestellt hat
   if (owner.gender === 'female' && viewer && viewer.gender === 'male' && vis !== 'public') return false;
   if (vis === 'public') return true;
   if (vis === 'followers') return !!viewer && isFollowing(db, viewer._id, owner._id);
   return false;
+}
+
+// Familien-Beziehung fuer das Profil. Die Zahl der verbundenen Frauen sehen nur Frauen.
+async function familyRelation(db, viewer, owner) {
+  if (!viewer || viewer._id === owner._id) return null;
+  if (viewer.gender === 'female' && owner.gender === 'male') {
+    const l = await familyLink(db, viewer._id, owner._id);
+    return { role: 'woman', status: !l ? 'none' : l.status === 'accepted' ? 'approved' : 'outgoing', womenCount: await db.collection('family_links').countDocuments({ manId: owner._id, status: 'accepted' }) };
+  }
+  if (viewer.gender === 'male' && owner.gender === 'female') {
+    const l = await familyLink(db, owner._id, viewer._id);
+    if (!l) return null;
+    return { role: 'man', status: l.status === 'accepted' ? 'approved' : 'incoming' };
+  }
+  return null;
 }
 
 async function profileStats(db, userId, includePrivate, showLikes = false) {
@@ -132,7 +160,8 @@ export function registerUserRoutes(r) {
         following: viewer ? await isFollowing(db, viewer._id, owner._id) : false,
         followsYou: viewer ? await isFollowing(db, owner._id, viewer._id) : false,
         blocked: !!viewer && (viewer.blockedIds || []).includes(owner._id),
-        blockedByOwner
+        blockedByOwner,
+        family: await familyRelation(db, viewer, owner)
       }
     };
   });
@@ -299,6 +328,7 @@ export function registerUserRoutes(r) {
     await db.collection('users').updateOne({ _id: user._id }, { $addToSet: { blockedIds: params.id } });
     await db.collection('blocks').updateOne({ _id: user._id + ':' + params.id },
       { $set: { blockerId: user._id, blockedId: params.id, createdAt: now() } }, { upsert: true });
+    await removeFamilyBetween(db, user._id, params.id);
     // Gegenseitiges Folgen aufheben
     for (const [a, b] of [[user._id, params.id], [params.id, user._id]]) {
       const del = await db.collection('follows').deleteOne({ _id: a + ':' + b });
