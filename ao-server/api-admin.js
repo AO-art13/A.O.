@@ -112,9 +112,9 @@ export function registerAdminRoutes(r) {
   r.get('/api/admin/overview', async (ctx) => {
     staff(ctx); const { db } = ctx;
     const c = (n, q = {}) => db.collection(n).countDocuments(q);
-    const [users, videos, comments, chats, messages, suspended, openReports, underReview, pendingWomen, pendingPlans] = await Promise.all([
+    const [users, videos, comments, chats, messages, suspended, openReports, underReview, pendingWomen, pendingPlans, pendingFamily] = await Promise.all([
       c('users'), c('videos'), c('comments'), c('chats'), c('messages'), c('users', { suspended: true }), c('reports', { status: 'open' }), c('videos', { underReview: true }),
-      c('verifications', { status: 'pending' }), c('idverifications', { status: 'pending' })
+      c('verifications', { status: 'pending' }), c('idverifications', { status: 'pending' }), c('family_requests', { status: 'open' })
     ]);
     const recent = await db.collection('users').find({}).sort({ createdAt: -1 }).limit(8).toArray();
     const bk = await db.collection('meta').findOne({ _id: 'backup' });
@@ -123,7 +123,7 @@ export function registerAdminRoutes(r) {
       const seen = u.lastSeenAt || null;
       return { ...userCard(u), owner: isOwner(u), online: !!seen && Date.now() - Date.parse(seen) < ONLINE_WINDOW_MS, lastSeenAt: seen };
     }).sort((a, b) => (b.owner - a.owner) || (b.online - a.online) || String(b.lastSeenAt || '').localeCompare(String(a.lastSeenAt || '')));
-    return { admins, counts: { users, videos, comments, chats, messages, suspended, openReports, underReview, pendingWomen, pendingPlans }, recentUsers: recent.map(userCard), lastBackupAt: bk ? bk.at : null, dbKind: ctx.config.dbKind || '' };
+    return { admins, counts: { users, videos, comments, chats, messages, suspended, openReports, underReview, pendingWomen, pendingPlans, pendingFamily }, recentUsers: recent.map(userCard), lastBackupAt: bk ? bk.at : null, dbKind: ctx.config.dbKind || '' };
   }, { auth: true });
 
   // Datensicherung herunterladen (gepackte Textdatei, nur Betreiber)
