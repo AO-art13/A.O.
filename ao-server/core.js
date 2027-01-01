@@ -15,7 +15,7 @@ export const fail = (status, message, extra) => { throw new HttpError(status, me
 // ── HTTP-Antworten ──
 // Erlaubte Browser-Herkuenfte (CORS). Zusaetzlich per Umgebungsvariable ALLOWED_ORIGINS (kommagetrennt) erweiterbar.
 const ORIGIN_RES = [
-  /^https:\/\/ao-website\.netlify\.app$/,
+  /^https:\/\/([a-z0-9-]+--)?ao-website\.netlify\.app$/,   // Hauptseite und Branch-Deploys (z. B. entwicklung--ao-website)
   /^https:\/\/([a-z0-9-]+--)?ao-letsgo\.netlify\.app$/,
   /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d{2,5})?$/,
   /^capacitor:\/\/localhost$/
