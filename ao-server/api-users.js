@@ -80,7 +80,7 @@ export async function canViewProfile(db, viewer, owner) {
   if (await hasFamilyAccess(db, viewer, owner)) return true;   // freigegebene Maenner der Familie sehen alles
   const vis = mergeSettings(owner.settings).privacy.profileVisibility;
   // Frauenprofile: fuer Maenner nur sichtbar, wenn die Frau ihr Profil ausdruecklich auf "oeffentlich" gestellt hat
-  if (owner.gender === 'female' && viewer && viewer.gender === 'male' && vis !== 'public') return false;
+  if (owner.gender === 'female' && viewer && (viewer.gender === 'male' || viewer.gender === 'neutral') && vis !== 'public') return false;
   if (vis === 'public') return true;
   if (vis === 'followers') return !!viewer && isFollowing(db, viewer._id, owner._id);
   return false;
@@ -200,7 +200,7 @@ export function registerUserRoutes(r) {
     }
     if (body.location !== undefined) set.location = str(body.location, { max: 80, field: 'Ort' });
     if (body.gender !== undefined) {
-      const g = ['male', 'female'].includes(body.gender) ? body.gender : null;
+      const g = ['male', 'female', 'neutral'].includes(body.gender) ? body.gender : null;   // neutral = Geschaefts-/Praesenzkonto ohne Identitaet
       // Aenderung nur erlaubt, solange das Geschlecht noch nicht in der aktuellen Version bestaetigt wurde.
       // Die Version bestimmt allein der Server (der Browser kann sich keine "neue Version" ausdenken).
       const locked = !!user.gender && user.genderVersion === GENDER_VERSION;
@@ -279,7 +279,7 @@ export function registerUserRoutes(r) {
       users: list
         .filter((u) => u._id === viewerId || mergeSettings(u.settings).privacy.showInSearch)
         .filter((u) => !viewerId || !(u.blockedIds || []).includes(viewerId))
-        .filter((u) => !(ctx.user && ctx.user.gender === 'male' && u.gender === 'female' && mergeSettings(u.settings).privacy.profileVisibility !== 'public'))
+        .filter((u) => !(ctx.user && (ctx.user.gender === 'male' || ctx.user.gender === 'neutral') && u.gender === 'female' && mergeSettings(u.settings).privacy.profileVisibility !== 'public'))
         .slice(0, 20)
         .map((u) => ({ ...userCard(u), online: isOnline(u), followersCount: u.followersCount || 0 }))
     };
@@ -293,7 +293,7 @@ export function registerUserRoutes(r) {
     const target = await db.collection('users').findOne({ _id: params.id });
     if (!target) fail(404, 'Nutzer nicht gefunden.');
     if ((target.blockedIds || []).includes(user._id) || (user.blockedIds || []).includes(target._id)) fail(403, 'Folgen ist nicht moeglich.');
-    if (user.gender === 'male' && target.gender === 'female' && mergeSettings(target.settings).privacy.profileVisibility !== 'public') fail(403, 'Dieses Profil ist privat.');
+    if ((user.gender === 'male' || user.gender === 'neutral') && target.gender === 'female' && mergeSettings(target.settings).privacy.profileVisibility !== 'public') fail(403, 'Dieses Profil ist privat.');
     const key = user._id + ':' + target._id;
     if (!(await db.collection('follows').findOne({ _id: key }))) {
       await db.collection('follows').insertOne({ _id: key, followerId: user._id, followingId: target._id, createdAt: now() });

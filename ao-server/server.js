@@ -120,6 +120,7 @@ async function main() {
   startMediaGc(db, storage);
 
   const router = new Router();
+  const NEUTRAL_BLOCKED = /^\/api\/(chats|messages|friends|family|family-limit-request|calls|meetings|pictures|live)(\/|$)/;
   router.get('/api/health', async () => ({ ok: true, db: dbKind, storage: storage.provider, mail: mailEnabled(), time: now() }));
   if (env.MAIL_DEBUG === '1') router.get('/api/dev/mails', async () => ({ mails: debugOutbox }));
   registerAuthRoutes(router);
@@ -218,6 +219,13 @@ async function main() {
 
       const { user, session } = await authenticate(req);
       if (found.route.opts.auth && !user) { sendJson(res, 401, { message: 'Bitte melde dich an.', code: 'AUTH_REQUIRED' }); return; }
+
+      // Neutrale Konten (Geschaefts-/Praesenzkonten ohne Identitaet): keine privaten Kontakte, Gruppen, Anrufe oder Pictures.
+      // So bleibt die Trennung von Maennern und Frauen auch mit neutralen Konten erhalten. Lesen (GET) bleibt moeglich, ausser bei Pictures.
+      if (user && user.gender === 'neutral' && NEUTRAL_BLOCKED.test(pathname) && (req.method !== 'GET' || /^\/api\/pictures(\/|$)/.test(pathname)) && !/^\/api\/chats\/unread/.test(pathname)) {
+        sendJson(res, 403, { message: 'Neutrale Konten sind für Unternehmen und Beiträge gedacht. Private Nachrichten, Gruppen, Freundschaften, Anrufe und A.O. Pictures sind hier nicht verfügbar.', code: 'NEUTRAL_RESTRICTED' });
+        return;
+      }
 
       // Unbestaetigte E-Mail-Konten duerfen lesen, aber nichts veroeffentlichen, bis die Adresse bestaetigt ist
       if (user && user.emailVerified === false && mailEnabled() && !['GET', 'HEAD'].includes(req.method) && !UNVERIFIED_OK.some((re) => re.test(pathname))) {
