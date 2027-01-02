@@ -18,7 +18,7 @@ import { isOwner, isMod } from './api-admin.js';
 import { notify } from './api-users.js';
 import { screenJob, screenEmployer, explain, fingerprint, MOD_REASONS } from './jobs-guard.js';
 
-export const JOB_CATEGORIES = ['it', 'engineering', 'trades', 'health', 'education', 'sales', 'marketing', 'finance', 'office', 'logistics', 'hospitality', 'retail', 'media', 'legal', 'social', 'security', 'cleaning', 'other'];
+export const JOB_CATEGORIES = ['customer', 'it', 'sales', 'retail', 'hospitality', 'health', 'nursing', 'childcare', 'education', 'office', 'hr', 'accounting', 'finance', 'insurance', 'marketing', 'media', 'design', 'arts', 'data', 'engineering', 'production', 'warehouse', 'logistics', 'driver', 'trades', 'facility', 'cleaning', 'automotive', 'energy', 'agriculture', 'realestate', 'travel', 'events', 'beauty', 'sports', 'purchasing', 'pm', 'consulting', 'legal', 'science', 'pharma', 'telecom', 'translation', 'publicsector', 'security', 'social', 'religion', 'other'];
 export const JOB_TYPES = ['fulltime', 'parttime', 'minijob', 'internship', 'apprenticeship', 'working_student', 'freelance', 'temporary'];
 export const JOB_MODES = ['onsite', 'hybrid', 'remote'];
 export const JOB_LEVELS = ['entry', 'junior', 'mid', 'senior', 'lead'];
