@@ -294,7 +294,7 @@ export async function assertCanDm(db, sender, recipient) {
   if ((recipient.blockedIds || []).includes(sender._id)) fail(403, 'Diese Person kann keine Nachrichten von dir empfangen.');
   if ((sender.blockedIds || []).includes(recipient._id)) fail(403, 'Du hast diese Person blockiert. Hebe die Blockierung in den Einstellungen auf.');
   // Frauen schreiben Maennern nicht einfach privat: der Mann muss sie zuerst in seine Familie aufgenommen (angenommen) haben
-  if (sender.gender === 'female' && recipient.gender === 'male' && !isOwner(sender) && !sender.moderator) {
+  if (sender.gender === 'female' && recipient.gender === 'male') {
     const link = await db.collection('family_links').findOne({ womanId: sender._id, manId: recipient._id, status: 'accepted' });
     if (!link) fail(403, `${recipient.name} muss dich zuerst in seine Familie aufnehmen, bevor du ihm privat schreiben kannst. Schicke ihm unter „Familie“ eine Anfrage.`, { code: 'FAMILY_REQUIRED' });
   }
