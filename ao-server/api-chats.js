@@ -296,7 +296,7 @@ export async function assertCanDm(db, sender, recipient) {
   // Frauen schreiben Maennern nicht einfach privat: der Mann muss sie zuerst in seine Familie aufgenommen (angenommen) haben
   if (sender.gender === 'female' && recipient.gender === 'male') {
     const link = await db.collection('family_links').findOne({ womanId: sender._id, manId: recipient._id, status: 'accepted' });
-    if (!link) fail(403, `${recipient.name} muss dich zuerst in seine Familie aufnehmen, bevor du ihm privat schreiben kannst. Schicke ihm unter „Familie“ eine Anfrage.`, { code: 'FAMILY_REQUIRED' });
+    if (!link) fail(403, `${recipient.name} muss dich zuerst in seine Familie aufnehmen, bevor du ihm privat schreiben kannst. Schicke ihm unter „Familie“ eine Anfrage. Bewusstes Ausnutzen dieser Einstellung kann zu einem Bann fuehren.`, { code: 'FAMILY_REQUIRED' });
   }
   const perm = mergeSettings(recipient.settings).privacy.messagePermission;
   if (perm === 'none') fail(403, `${recipient.name} empfaengt keine Privatnachrichten.`);
