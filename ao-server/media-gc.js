@@ -10,7 +10,7 @@ export const MEDIA_REFS = [
   ['videos', ['mediaPublicId', 'thumbnailPublicId']],
   ['pictures', ['images.publicId']],
   ['users', ['avatarPublicId', 'bannerPublicId']],
-  ['stories', ['media.publicId']],
+  ['stories', ['media.publicId', 'texts.img.publicId']],
   ['messages', ['media.publicId']],
   ['chats', ['banner.publicId', 'iconImage.publicId', 'wallpaper.publicId']],
   ['products', ['images.publicId', 'video.publicId']],

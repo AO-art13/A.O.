@@ -16,7 +16,7 @@ const TEXT_POS = ['top', 'middle', 'bottom'];
 const isHttpUrl = (u) => { try { const x = new URL(u); return x.protocol === 'https:' || x.protocol === 'http:'; } catch { return false; } };
 
 // Text-Ebenen, Link und Sound einer Story pruefen; der Sound kommt immer aus der Datenbank (nur eigene Poem/Quran-Beitraege)
-async function storyExtras(db, user, body, keep = {}) {
+async function storyExtras(db, user, body, keep = {}, storage = null) {
   const out = {};
   if ('texts' in body) {
     const arr = Array.isArray(body.texts) ? body.texts.slice(0, 12) : [];
@@ -31,13 +31,18 @@ async function storyExtras(db, user, body, keep = {}) {
         rot: num(t && t.rot, -360, 360, 0)
       };
       if (t && t.emoji === true) item.emoji = true;
+      if (t && t.img && typeof t.img.url === 'string' && typeof t.img.publicId === 'string') {
+        const im = { url: t.img.url.slice(0, 600), publicId: t.img.publicId.slice(0, 200), mediaType: 'image' };
+        if (storage) storage.assertOwnMedia(im);
+        item.img = { url: im.url, publicId: im.publicId };
+      }
       if (t && t.url) {
         const url = String(t.url).trim().slice(0, 500);
         if (!isHttpUrl(url)) fail(400, 'Der Link muss mit http:// oder https:// beginnen.');
         item.url = url;
       }
       return item;
-    }).filter((t) => t.text);
+    }).filter((t) => t.text || t.img);
   }
   if ('link' in body) {
     const l = body.link;
@@ -58,6 +63,10 @@ async function storyExtras(db, user, body, keep = {}) {
   }
   return { ...keep, ...out };
 }
+const destroyStory = (storage, s) => {
+  try { storage.destroy(s.media.publicId, s.media.mediaType === 'video' ? 'video' : 'image'); } catch { /* egal */ }
+  for (const t of s.texts || []) { if (t && t.img && t.img.publicId) { try { storage.destroy(t.img.publicId, 'image'); } catch { /* egal */ } } }
+};
 const extrasOut = (s) => ({ texts: s.texts || [], link: s.link || null, sound: s.sound || null });
 const CALL_RING_MS = 45 * 1000;
 const iso = (ms) => new Date(ms).toISOString();
@@ -137,7 +146,7 @@ export function registerSocialRoutes(r) {
       caption: str(body.caption || '', { max: 200, field: 'Text' }), createdAt: now(), expiresAt: iso(Date.now() + STORY_TTL_MS), viewers: [],
       archive: body.archive !== false     // in der privaten Galerie behalten (Standard)
     };
-    Object.assign(story, await storyExtras(db, user, body));
+    Object.assign(story, await storyExtras(db, user, body, {}, storage));
     // Nur in die private Galerie legen (nicht als Story zeigen)
     if (body.private === true) { story.archive = true; story.expiresAt = iso(Date.now() - 1000); }
     await db.collection('stories').insertOne(story);
@@ -166,7 +175,7 @@ export function registerSocialRoutes(r) {
     const out = [...groups.values()].sort((a, b) => (a.author.id === user._id ? -1 : b.author.id === user._id ? 1 : (a.allSeen - b.allSeen)));
     // Abgelaufene Stories nebenbei aufraeumen
     const dead = all.filter((s) => s.archive === false && s.expiresAt <= nowIso && s.expiresAt < iso(Date.now() - 6 * 3600 * 1000));
-    for (const s of dead.slice(0, 20)) { try { ctx.storage.destroy(s.media.publicId, s.media.mediaType === 'video' ? 'video' : 'image'); } catch { /* egal */ } await db.collection('stories').deleteOne({ _id: s._id }); }
+    for (const s of dead.slice(0, 20)) { destroyStory(ctx.storage, s); await db.collection('stories').deleteOne({ _id: s._id }); }
     return { stories: out };
   }, { auth: true });
 
@@ -190,7 +199,7 @@ export function registerSocialRoutes(r) {
     rateLimit('story-edit:' + user._id, 120, 3600000);
     const s = await db.collection('stories').findOne({ _id: ctx.params.id });
     if (!s || s.authorId !== user._id) fail(404, 'Story nicht gefunden.');
-    const set = await storyExtras(db, user, body);
+    const set = await storyExtras(db, user, body, {}, ctx.storage);
     if ('caption' in body) set.caption = str(body.caption || '', { max: 200, field: 'Text' });
     if (Object.keys(set).length) await db.collection('stories').updateOne({ _id: s._id }, { $set: set });
     return { ok: true };
@@ -211,7 +220,7 @@ export function registerSocialRoutes(r) {
     const { db, user } = ctx;
     const s = await db.collection('stories').findOne({ _id: ctx.params.id });
     if (!s || s.authorId !== user._id) fail(404, 'Story nicht gefunden.');
-    if (s.archive === false) { try { ctx.storage.destroy(s.media.publicId, s.media.mediaType === 'video' ? 'video' : 'image'); } catch { /* egal */ } await db.collection('stories').deleteOne({ _id: s._id }); }
+    if (s.archive === false) { destroyStory(ctx.storage, s); await db.collection('stories').deleteOne({ _id: s._id }); }
     else await db.collection('stories').updateOne({ _id: s._id }, { $set: { expiresAt: iso(Date.now() - 1000) } });
     return { ok: true };
   }, { auth: true });
@@ -259,7 +268,7 @@ export function registerSocialRoutes(r) {
   r.delete('/api/stories/:id', async (ctx) => {
     const s = await ctx.db.collection('stories').findOne({ _id: ctx.params.id });
     if (!s || s.authorId !== ctx.user._id) fail(404, 'Story nicht gefunden.');
-    try { ctx.storage.destroy(s.media.publicId, s.media.mediaType === 'video' ? 'video' : 'image'); } catch { /* egal */ }
+    destroyStory(ctx.storage, s);
     await ctx.db.collection('stories').deleteOne({ _id: s._id });
     return { ok: true };
   }, { auth: true });
