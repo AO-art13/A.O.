@@ -17,8 +17,9 @@ const OWNER_NAME = () => String(process.env.OWNER_USERNAME || 'berhanor').toLowe
 const isOwner = (u) => !!u && String(u.usernameLower || u.username || '').toLowerCase() === OWNER_NAME();
 /** Darf diese Person den Antrag der anderen Person pruefen? Betreiber immer, Team nur bei gleichem Geschlecht. */
 export function canReviewIdentity(reviewer, applicant) {
-  if (!reviewer || !applicant || reviewer._id === applicant._id) return false;
-  if (isOwner(reviewer)) return true;
+  if (!reviewer || !applicant) return false;
+  if (isOwner(reviewer)) return true;   // der Betreiber darf alles pruefen, auch den eigenen Testantrag
+  if (reviewer._id === applicant._id) return false;
   return !!(reviewer.verifier || reviewer.moderator) && !!reviewer.gender && reviewer.gender === applicant.gender;
 }
 const isTeam = (u) => !!u && (isOwner(u) || u.verifier === true || u.moderator === true);
