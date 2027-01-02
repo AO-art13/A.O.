@@ -259,6 +259,7 @@ export function registerUserRoutes(r) {
 
   r.put('/api/users/me/settings', async (ctx) => {
     const settings = sanitizeSettings(ctx.body.settings || {}, mergeSettings(ctx.user.settings));
+    if (settings.appearance && settings.appearance.color === 'gold' && ctx.user.plan !== 'gold') settings.appearance.color = 'purple';   // Gold-Farbe nur mit Gold A.O.
     await ctx.db.collection('users').updateOne({ _id: ctx.user._id }, { $set: { settings } });
     return { settings };
   }, { auth: true });

@@ -78,7 +78,7 @@ export function sanitizeSettings(input, current) {
   if (pb.bgMusicVolume !== undefined) s.playback.bgMusicVolume = intParam(pb.bgMusicVolume, { min: 0, max: 100, fallback: s.playback.bgMusicVolume });
 
   s.appearance.mode = oneOf(a.mode, ['dark', 'light', 'system'], s.appearance.mode);
-  s.appearance.color = oneOf(a.color, ['purple', 'green', 'blue', 'red', 'black', 'pink'], s.appearance.color);
+  s.appearance.color = oneOf(a.color, ['purple', 'green', 'blue', 'red', 'black', 'pink', 'gold'], s.appearance.color);
   s.appearance.textSize = oneOf(a.textSize, ['small', 'normal', 'large', 'xlarge'], s.appearance.textSize);
   ['reducedMotion', 'highContrast', 'compact'].forEach((k) => { s.appearance[k] = bool(a[k], s.appearance[k]); });
 
