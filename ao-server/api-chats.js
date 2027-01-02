@@ -293,6 +293,11 @@ export async function assertCanDm(db, sender, recipient) {
   if (sender.gender === 'neutral' || recipient.gender === 'neutral') fail(403, 'Neutrale Konten sind für Unternehmen und Beiträge gedacht und haben keine privaten Nachrichten.', { code: 'NEUTRAL_RESTRICTED' });
   if ((recipient.blockedIds || []).includes(sender._id)) fail(403, 'Diese Person kann keine Nachrichten von dir empfangen.');
   if ((sender.blockedIds || []).includes(recipient._id)) fail(403, 'Du hast diese Person blockiert. Hebe die Blockierung in den Einstellungen auf.');
+  // Frauen schreiben Maennern nicht einfach privat: der Mann muss sie zuerst in seine Familie aufgenommen (angenommen) haben
+  if (sender.gender === 'female' && recipient.gender === 'male' && !isOwner(sender) && !sender.moderator) {
+    const link = await db.collection('family_links').findOne({ womanId: sender._id, manId: recipient._id, status: 'accepted' });
+    if (!link) fail(403, `${recipient.name} muss dich zuerst in seine Familie aufnehmen, bevor du ihm privat schreiben kannst. Schicke ihm unter „Familie“ eine Anfrage.`, { code: 'FAMILY_REQUIRED' });
+  }
   const perm = mergeSettings(recipient.settings).privacy.messagePermission;
   if (perm === 'none') fail(403, `${recipient.name} empfaengt keine Privatnachrichten.`);
   if (perm === 'followers' && !(await isFollowing(db, sender._id, recipient._id))) {
