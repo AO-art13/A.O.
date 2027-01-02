@@ -57,16 +57,16 @@ async function loadPicture(ctx) {
 
 // ── Staffel ─────────────────────────────────────────────────
 const RELAY_TITLE_MAX = 80;
+const RELAY_MAX = 10;
 const relayRoot = (p) => (p.relay ? p.relay.rootId : null);
 const batonKey = (rootId, userId) => rootId + ':' + userId;
 const relayLink = (rootId) => '#/pictures/relay/' + rootId;
 
 async function afterRelayJoin(db, user, doc, head) {
   const entries = await relayEntries(db, doc.relay.rootId);
-  const previous = entries.filter((e) => e._id !== doc._id).pop();
   await db.collection('pictures').updateOne({ _id: head._id }, { $set: { relayLastAt: now() } });
   await db.collection('pic_batons').updateOne({ _id: batonKey(doc.relay.rootId, user._id) }, { $set: { done: true, doneAt: now() } }).catch(() => {});
-  const targets = new Set([previous && previous.authorId, head.authorId].filter(Boolean));
+  const targets = new Set(entries.filter((e) => e._id !== doc._id).map((e) => e.authorId).filter(Boolean));
   targets.delete(user._id);
   for (const uid of targets) {
     await notify(db, uid, 'pic-relay', user, { pictureId: doc._id, rootId: doc.relay.rootId, title: doc.relay.title, link: relayLink(doc.relay.rootId) }).catch(() => {});
@@ -310,8 +310,9 @@ export function registerPictureRoutes(r) {
     for (const e of visible) { const a = authors.get(e.authorId); if (a && !people.some((x) => x.id === a._id)) people.push(userCard(a)); }
     return {
       relay: {
+        full: entries.length >= RELAY_MAX, max: RELAY_MAX,
         rootId: head.relay.rootId, title: head.relay.title, count: visible.length, starter: userCard(starter), people: people.slice(0, 14),
-        womenOnly: !!head.womenOnly, joined, canJoin: head.visibility === 'public' && (sameGender || (!!baton && !!baton.byStaff && !!user.gender && (user.gender !== 'female' || !!user.womenVerified))) && !joined,
+        womenOnly: !!head.womenOnly, joined, canJoin: head.visibility === 'public' && (sameGender || (!!baton && !!baton.byStaff && !!user.gender && (user.gender !== 'female' || !!user.womenVerified))) && !joined && entries.length < RELAY_MAX,
         canBaton: joined || isStaff(user),
         baton: from ? { from: userCard(from), at: baton.createdAt } : null
       },
@@ -395,7 +396,7 @@ export function registerPictureRoutes(r) {
       const staffBaton = await db.collection('pic_batons').findOne({ _id: batonKey(root.relay.rootId, user._id), done: false, byStaff: true });
       if ((firstAuthor.gender || null) !== user.gender && !staffBaton) fail(403, user.gender === 'female' ? 'Diese Staffel ist nur fuer Maenner.' : 'Diese Staffel ist nur fuer verifizierte Frauen.');
       if (entries.some((e) => e.authorId === user._id)) fail(409, 'Du bist in dieser Staffel schon dabei.');
-      if (entries.length >= 500) fail(400, 'Diese Staffel ist voll.');
+      if (entries.length >= RELAY_MAX) fail(400, `Diese Staffel ist voll (maximal ${RELAY_MAX} Beitraege).`);
       relay = { rootId: root._id, title: root.relay.title, seq: Math.max(...entries.map((e) => e.relay.seq)) + 1 };
     } else if (body.relay && body.relay.title !== undefined) {
       const title = str(body.relay.title, { max: RELAY_TITLE_MAX, field: 'Staffel-Titel' }).trim();
