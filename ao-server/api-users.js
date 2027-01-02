@@ -266,24 +266,30 @@ export function registerUserRoutes(r) {
 
   // Nutzersuche (fuer Suche und "Neuer Chat")
   r.get('/api/search/users', async (ctx) => {
-    const q = String(ctx.query.q || '').trim().slice(0, 60);
+    const q = String(ctx.query.q || '').trim().replace(/^@/, '').slice(0, 60);
     if (!q) return { users: [] };
-    const list = await ctx.db.collection('users').find({
-      $or: [{ name: searchRegex(q) }, { username: searchRegex(q) }]
-    }).limit(30).toArray();
+    const max = Math.min(20, Math.max(1, parseInt(ctx.query.limit, 10) || 20));
     const viewerId = ctx.user ? ctx.user._id : null;
-    if (ctx.user && isOwner(ctx.user)) {   // Betreiber sieht alle Personen beider Bereiche
-      const all = await ctx.db.collection('users').find({ $or: [{ name: searchRegex(q) }, { username: searchRegex(q) }] }).limit(40).toArray();
-      return { users: all.filter((x) => x._id !== viewerId).slice(0, 30).map((x) => ({ ...userCard(x), gender: x.gender || null, online: isOnline(x), followersCount: x.followersCount || 0 })) };
-    }
-    return {
-      users: list
-        .filter((u) => u._id === viewerId || mergeSettings(u.settings).privacy.showInSearch)
-        .filter((u) => !viewerId || !(u.blockedIds || []).includes(viewerId))
-        .filter((u) => !(ctx.user && (ctx.user.gender === 'male' || ctx.user.gender === 'neutral') && u.gender === 'female' && mergeSettings(u.settings).privacy.profileVisibility !== 'public'))
-        .slice(0, 20)
-        .map((u) => ({ ...userCard(u), online: isOnline(u), followersCount: u.followersCount || 0 }))
+    const owner = !!(ctx.user && isOwner(ctx.user));
+    const found = await ctx.db.collection('users').find({ $or: [{ name: searchRegex(q) }, { username: searchRegex(q) }] }).limit(300).toArray();
+    // Treffer-Guete: genauer Name/Benutzername zuerst, dann Anfang, dann Wortanfang, dann enthalten
+    const ql = q.toLowerCase();
+    const rank = (u) => {
+      const n = String(u.name || '').toLowerCase(), un = String(u.username || '').toLowerCase();
+      if (un === ql || n === ql) return 0;
+      if (un.startsWith(ql)) return 1;
+      if (n.startsWith(ql)) return 2;
+      if (n.split(/\s+/).some((w) => w.startsWith(ql))) return 3;
+      return 4;
     };
+    const list = found
+      .filter((u) => u._id !== viewerId)
+      .filter((u) => owner || mergeSettings(u.settings).privacy.showInSearch)
+      .filter((u) => owner || !viewerId || !(u.blockedIds || []).includes(viewerId))
+      .filter((u) => owner || !(ctx.user && (ctx.user.gender === 'male' || ctx.user.gender === 'neutral') && u.gender === 'female' && mergeSettings(u.settings).privacy.profileVisibility !== 'public'))
+      .sort((a, b) => (rank(a) - rank(b)) || ((b.followersCount || 0) - (a.followersCount || 0)) || String(a.name || '').localeCompare(String(b.name || '')))
+      .slice(0, max);
+    return { users: list.map((u) => ({ ...userCard(u), ...(owner ? { gender: u.gender || null } : {}), online: isOnline(u), followersCount: u.followersCount || 0 })) };
   });
 
   // Folgen / Entfolgen
